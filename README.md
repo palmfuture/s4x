@@ -20,12 +20,28 @@
 
 Measured on **high-entropy random payloads** with **16 MiB L2 flush**, `0` INT32 mismatch across `144/144` test configs, and **`0 B` register spill** across `116/116` compiled kernels (see [`benchmarks/rtx3060_120w_sm86.md`](benchmarks/rtx3060_120w_sm86.md)):
 
+<p align="center">
+  <img src="assets/chart_prefill_sm86.svg" alt="Prefill Throughput on RTX 3060 120W" width="780" />
+</p>
+
+<p align="center">
+  <img src="assets/chart_decode_sm86.svg" alt="Decode Latency on RTX 3060 120W" width="780" />
+</p>
+
 | Bitrate (`12B_TP1_up 15360×3840`) | Decode `M = 1` GEMM (E2E) | vs `cuBLAS FP16` | Prefill `M = 2048` GEMM | Prefill E2E `%OH` | Prefill vs `FP16` / `Marlin W4A16` |
 |---|---:|---:|---:|---:|---|
 | **`2.5 bpw`** (`rpq_2p5`) | **`104.8 µs`** (`112.7 µs`) | **`3.41x`** | **`57.82 TOPS`** | `+11.7%` | **`1.15x`** / **`1.52x`** |
 | **`3.0 bpw`** (`rpq_3p0`) | **`109.6 µs`** (`115.8 µs`) | **`3.26x`** | **`59.99 TOPS`** | **`+2.5%`** | **`1.19x`** / **`1.57x`** |
 | **`3.5 bpw`** (`rpq_3p5`) | **`116.3 µs`** (`125.0 µs`) | **`3.07x`** | **`55.11 TOPS`** | `+11.4%` | **`1.10x`** / **`1.45x`** |
 | **`4.0 bpw`** (`rpq_4p0`) | **`149.5 µs`** (`158.1 µs`) | **`2.39x`** | **`55.69 TOPS`** | **`+1.3%`** | **`1.11x`** / **`1.46x`** |
+
+---
+
+## Model Quality (`Gemma-4-E2B-it` Multilingual Eval)
+
+<p align="center">
+  <img src="assets/chart_quality_e2b.svg" alt="Gemma-4-E2B-it KL Divergence vs BF16" width="780" />
+</p>
 
 ---
 

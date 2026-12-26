@@ -1,0 +1,161 @@
+{
+  "schema_version": "1.0",
+  "hardware": "4x NVIDIA GeForce RTX 3060 12 GB (48 GiB VRAM total, PCIe Gen3/4, no NVLink, TP=4)",
+  "engine": "vLLM 0.36 nightly + adapters/vllm/s4x_rpq_cuda (CUDA sm_86, p2plib PCIe IPC AllReduce)",
+  "model": {
+    "name": "NemoChonk-Nano-95B-A7B-Preview-S4X-RPQ-v1.1-3.0bpw",
+    "architecture": "Mistral5ForCausalLM (40L hybrid: 32 Gated DeltaNet + 8 Sparse MQA D=256 + 512E top-10 MoE)",
+    "quantization": "S4X-RPQ v1.1 3.0 bpw Selective Hessian LDLQ (KL 0.0535 vs BF16)",
+    "weights_vram_per_gpu_gib": 9.01
+  },
+  "progression": [
+    {
+      "stage": "0_eager_bf16_kv_32k",
+      "max_model_len": 32768,
+      "max_num_seqs": 8,
+      "kv_cache": "BF16",
+      "cuda_graphs": false,
+      "pcie_p2p": false,
+      "l1_kv_tokens": 132170,
+      "c1_tok_s": 10.74,
+      "c4_agg_tok_s": 40.97,
+      "c8_agg_tok_s": 80.39
+    },
+    {
+      "stage": "1_cudagraph_p2plib_bf16_kv_32k",
+      "max_model_len": 32768,
+      "max_num_seqs": 8,
+      "kv_cache": "BF16",
+      "cuda_graphs": true,
+      "pcie_p2p": true,
+      "l1_kv_tokens": 101232,
+      "c1_tok_s": 96.18,
+      "c4_agg_tok_s": 190.84,
+      "c8_agg_tok_s": 282.71,
+      "prefill_16k_tok_s": 2887
+    },
+    {
+      "stage": "2_s4x_kv4_128k_max_seqs_8",
+      "max_model_len": 131072,
+      "max_num_seqs": 8,
+      "kv_cache": "S4X-KV4 (272 B/tok) + Fused INT8 Indexer",
+      "cuda_graphs": true,
+      "pcie_p2p": true,
+      "graph_capture_gib": 0.1,
+      "graph_capture_s": 2,
+      "l1_kv_tokens": 420093,
+      "l1_concurrency_at_max_len": 3.21,
+      "c1_tok_s": 98.86,
+      "c4_agg_tok_s": 197.57,
+      "c8_agg_tok_s": 306.63,
+      "prefill_32k_tok_s": 3178,
+      "warm_32k_ttft_ms": 238.5,
+      "warm_32k_speedup": 47.4,
+      "peak_vram_mib": 11787
+    },
+    {
+      "stage": "3_s4x_kv4_256k_max_seqs_8",
+      "max_model_len": 262144,
+      "max_num_seqs": 8,
+      "kv_cache": "S4X-KV4 + Fused INT8 Indexer",
+      "cuda_graphs": true,
+      "pcie_p2p": true,
+      "l1_kv_tokens": 371966,
+      "l1_concurrency_at_max_len": 1.42,
+      "c1_tok_s": 97.44,
+      "c4_agg_tok_s": 202.42,
+      "c8_agg_tok_s": 291.18,
+      "peak_vram_mib": 11729
+    },
+    {
+      "stage": "4_s4x_kv4_384k_3tier_pretuned",
+      "max_model_len": 393216,
+      "max_num_seqs": 4,
+      "kv_cache": "S4X-KV4 + Fused INT8 Indexer + 3-Tier (4 GiB RAM + 25 GB O_DIRECT NVMe)",
+      "cuda_graphs": true,
+      "pcie_p2p": true,
+      "graph_capture_gib": 0.07,
+      "graph_capture_s": 2,
+      "l1_kv_tokens": 460267,
+      "l1_concurrency_at_max_len": 1.17,
+      "l2_ram_tokens": 318720,
+      "l3_nvme_tokens": 1855488,
+      "total_3tier_tokens": 2634475,
+      "c1_mean_tok_s": 96.14,
+      "c2_agg_tok_s": 125.95,
+      "c2_per_stream_tok_s": 69.73,
+      "c4_agg_tok_s": 161.1,
+      "c4_per_stream_tok_s": 49.55,
+      "peak_vram_mib": 11765
+    },
+    {
+      "stage": "5_s4x_kv4_384k_3tier_tuned_sm86_production",
+      "max_model_len": 393216,
+      "max_num_seqs": 4,
+      "kv_cache": "S4X-KV4 + Fused INT8 Indexer + 3-Tier (4 GiB RAM + 25 GB O_DIRECT NVMe)",
+      "cuda_graphs": true,
+      "pcie_p2p": true,
+      "graph_capture_gib": 0.07,
+      "graph_capture_s": 2,
+      "l1_kv_tokens": 462161,
+      "l1_vram_gib": 1.47,
+      "l1_concurrency_at_max_len": 1.18,
+      "l2_ram_tokens": 318720,
+      "l2_ram_mmap_gb": 4.29,
+      "l2_chunks": 830,
+      "l3_nvme_tokens": 1855488,
+      "l3_nvme_quota_gb": 25.0,
+      "l3_o_direct": true,
+      "total_3tier_tokens": 2636369,
+      "c1_mean_tok_s": 97.51,
+      "c1_en_tok_s": 97.23,
+      "c1_th_tok_s": 97.1,
+      "c1_warm_ttft_ms": 127.6,
+      "c2_agg_tok_s": 127.17,
+      "c2_per_stream_tok_s": 70.82,
+      "c4_agg_tok_s": 174.1,
+      "c4_per_stream_tok_s": 55.12,
+      "needle_75pct_depth": {
+        "4k": {
+          "prompt_tokens": 4517,
+          "pass": true,
+          "cold_ttft_s": 2.361,
+          "cold_prefill_tok_s": 1914,
+          "warm_ttft_ms": 192.0,
+          "warm_speedup": 12.3
+        },
+        "16k": {
+          "prompt_tokens": 17973,
+          "pass": true,
+          "cold_ttft_s": 7.959,
+          "cold_prefill_tok_s": 2258,
+          "warm_ttft_ms": 221.8,
+          "warm_speedup": 35.9
+        },
+        "32k": {
+          "prompt_tokens": 35913,
+          "pass": true,
+          "cold_ttft_s": 17.577,
+          "cold_prefill_tok_s": 2043,
+          "warm_ttft_ms": 273.5,
+          "warm_speedup": 64.3
+        }
+      },
+      "nvme_tier_live": {
+        "o_direct": true,
+        "resident_files": 133,
+        "used_bytes": 688041984,
+        "evictions": 0
+      },
+      "peak_vram_mib": 11765,
+      "vram_total_mib": 12288,
+      "oom_count": 0
+    }
+  ],
+  "rejected_knobs": [
+    {
+      "knob": "mtp_k=2",
+      "reason": "Mistral5 32-layer GDN speculative state rollback corrupted prompt context and regressed C=4 (52.2 tok/s) / C=8 (121.6 tok/s); locked mtp_k=0."
+    }
+  ]
+}

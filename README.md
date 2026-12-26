@@ -13,7 +13,7 @@
 - **Zero SFU Instructions:** Both the Viterbi quantizer and GPU inference decoder use `0` Special Function Unit ops (`logf`, `expf`, `sqrtf`, `fdiv`). All Gaussian quantile mappings use compact precomputed symmetric `int8` tables (`256 B` for `2.5–3.5 bpw`, `1,024 B` for `4.0 bpw`).
 - **4D Tail-Biting Vector Trellis (`V = 4`, `L = 14`, `0`-bit tail overhead):** Each 1,024-weight (`16 × 64`) strip supports `O(1)` parallel warp decoding via a single-multiply SHA-256 fractional sqrt-prime mixer (`H1`) and coalesced `uint4` loads.
 - **Two-Sided Orthogonal Rotation (`RHT-128`) with Fused Epilogue:** Input rotation + dynamic `INT8` quantization (`a8_tok` / `a8_b128`) and in-register output unrotation cut end-to-end rotation overhead to **`+1.3% – 5.7%`** on large GEMMs.
-- **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), AMD RDNA 4 (`gfx1200`), and NVIDIA Blackwell (`sm_121`, planned) from the same quantized weights.
+- **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), NVIDIA Blackwell (`sm_121` / DGX Spark GB10), and AMD RDNA 4 (`gfx1200`) from the same quantized weights.
 - **Standalone C-ABI Kernel Library:** `libs4x_gemm_v1p1_sm86.so` has zero framework dependencies and wraps cleanly into `vLLM`, `SGLang`, `1CatRT`, or custom C++/Rust runtimes.
 
 ---
@@ -85,6 +85,35 @@ Measured live with **`vLLM 0.35.0 ROCm`** + [`adapters/vllm/s4x_rpq_vllm/`](adap
 
 ---
 
+## Hardware-Ceiling Kernel Tuning (`sm_86` RTX 3060 & `sm_121` GB10) + E2E `95B` on `4× RTX 3060`
+
+Both **`kernels/cuda_sm86/`** (338/338 kernels, `0 B` stack/spill, `342.22 GB/s` empirical GDDR6 ceiling) and **`kernels/cuda_sm121/`** (344/344 kernels, `0 B` stack/spill, `243.5 GB/s` empirical LPDDR5X ceiling on DGX Spark GB10) add `smallm_tc` (`M=5..32`), `RHT-64` fallback (`S4X_V1P1_ACT_B64`), Native BF16 Decode epilogue, fused Stage 1+2 MoE, and Tensor-Core `tc_mqa256` Split-KV DSA attention:
+
+| Kernel Family (Cold-L2 Tuned vs Baseline) | `RTX 3060` (`sm_86`, 28 SMs) | `DGX Spark GB10` (`sm_121`, 48 SMs) |
+|---|---|---|
+| **Linear `M=8..16` (`smallm_tc`)** | **`1.23x – 2.18x`** (`4096×12288 3.0b M=16`: `319.5 -> 149.5 µs`) | **`1.04x – 2.18x`** (`12288×4096 2.5b M=8`: `150.7 -> 89.95 µs`) |
+| **Fused MoE `512E top-10` (`M=1`)** | **`52.2–52.9 µs`** (`TP=4`), `139.3 µs` (`1GPU`) | **`0 B` spill**, `155/155` parity + CUDAGraph |
+| **S4X-KV `MQA_D256_16x1`** | **`1.51x – 3.14x`** (`B=4 16K`: `639.0 -> 203.8 µs`) | **`5.41x – 7.17x`** (`B=8 16K`: `1423.2 -> 198.6 µs`) |
+| **S4X-KV DSA Sparse (`D=256`)** | **`2.33x – 4.06x`** (`ModeB B=1`: `98.1 -> 27.65 µs`) | **`2.56x – 7.93x`** (`ModeB B=8`: `348.0 -> 43.87 µs`) |
+
+*(Raw Cold-L2 JSON: [`benchmarks/data/rtx3060_sm86_perf_tuning.json`](benchmarks/data/rtx3060_sm86_perf_tuning.json), [`benchmarks/data/gb10_sm121_perf_tuning.json`](benchmarks/data/gb10_sm121_perf_tuning.json).)*
+
+### End-to-End `NemoChonk-95B-A7B` (`3.0 bpw` S4X-RPQ + S4X-KV4 + 3-Tier NVMe) on `4× RTX 3060` (`48 GiB`)
+
+Measured live with **`vLLM 0.36`** + [`adapters/vllm/s4x_rpq_cuda/`](adapters/vllm/s4x_rpq_cuda/) (`TP=4`, `p2plib` PCIe IPC, Fused Zero-Copy INT8 Indexer, `MAX_MODEL_LEN=384K`, `MAX_NUM_SEQS=4`, `9.01 GiB/GPU` weights, `0.07 GiB` CUDA Graph capture, `0` OOM, raw JSON [`benchmarks/data/e2e_nemochonk_95b_4x3060_vllm.json`](benchmarks/data/e2e_nemochonk_95b_4x3060_vllm.json)):
+
+| Stage (`4× RTX 3060`, `TP=4`) | Context / KV Pool | `C=1` Decode | `C=4` Aggregate | Peak VRAM / GPU |
+|---|---|---:|---:|---:|
+| **Eager Baseline (BF16 KV)** | `32K` (`132K` L1) | `10.74 tok/s` | `40.97 tok/s` | — |
+| **CUDA Graphs + `p2plib` (BF16 KV)** | `32K` (`101K` L1) | `96.18 tok/s` | `190.84 tok/s` | — |
+| **`S4X-KV4` `128K` (`MAX_NUM_SEQS=8`)** | `128K` (`420K` L1, `3.21x`) | `98.86 tok/s` | `197.57 tok/s` (`C=8`: `306.6`) | `11,787 MiB` |
+| **`S4X-KV4` `384K` + 3-Tier (Pre-Tuned)** | `384K` (`460K` L1 / `2.63M` 3-Tier) | `96.14 tok/s` | `161.10 tok/s` (`49.55`/user) | `11,765 MiB` |
+| **`S4X-KV4` `384K` + 3-Tier (Tuned `sm_86`)** | **`384K` (`462K` L1 / `2.64M` 3-Tier)** | **`97.51 tok/s`** | **`174.10 tok/s` (`55.12`/user, `+11.2%`)** | **`11,765 MiB`** |
+
+*(75%-depth Needle-in-a-Haystack `4K` / `16K` / `32K` **3/3 PASS** with warm 3-Tier prefix cache speedup **`12.3x` / `35.9x` / `64.3x`**, `O_DIRECT` NVMe active.)*
+
+---
+
 ## Model Quality (`Gemma-4-E2B-it` Multilingual Eval)
 
 <p align="center">
@@ -132,13 +161,21 @@ s4x/
 │   ├── s4x_kv_v1_common.h              # Shared KV C-ABI constants & pool descriptor
 │   ├── s4x_kv_tier_v1.h                # Unified Pure C11 3-Tier VRAM/RAM/NVMe KV header
 │   ├── cuda_sm86/
-│   │   ├── s4x_gemm_v1p1_sm86.{h,cu}   # Ampere sm_86 Weight GEMV/GEMM + Fused RHT-128
+│   │   ├── s4x_gemm_v1p1_sm86.{h,cu}   # Ampere sm_86 Tuned GEMV/GEMM + RHT-64 + Native BF16 Decode
 │   │   ├── s4x_fused_moe_v1p1_sm86.{h,cu} # Ampere sm_86 Fused 512E MoE + Bridge (0B spill)
 │   │   ├── s4x_bench_v1p1_sm86.cu      # 800-case verifier & L2-flushed benchmark
 │   │   ├── s4x_kv_v1_sm86.{h,cu}       # Ampere sm_86 S4X-KV seal & Split-KV paged decode (+PTX)
-│   │   ├── s4x_kv_v1_dsa_sm86.{h,cu}   # Ampere sm_86 Sparse-Token/Page DSA S4X-KV (D=256)
+│   │   ├── s4x_kv_v1_dsa_sm86.{h,cu}   # Ampere sm_86 Sparse-Token/Page DSA S4X-KV (D=256 tc_mqa256)
 │   │   ├── s4x_kv_tier_v1_sm86.cu      # Ampere sm_86 3-Tier O_DIRECT NVMe 1M KV manager
+│   │   ├── bench_all_sm86.cu           # Unified Cold-L2 benchmark suite (Linear/MoE/KV/DSA)
+│   │   ├── rtx3060_ceiling.cu          # Empirical GDDR6 & cuBLAS ceiling probe
 │   │   └── s4x_kv_bench_v1_sm86.cu     # KV verifier & RTX 3060 benchmark
+│   ├── cuda_sm121/
+│   │   ├── s4x_gemm_v1p1_sm121.{h,cu}  # Blackwell sm_121 (GB10) 0-spill Weight GEMV/GEMM
+│   │   ├── s4x_fused_moe_v1p1_sm121.{h,cu} # Blackwell sm_121 Fused 512E MoE
+│   │   ├── s4x_kv_v1_sm121.{h,cu}      # Blackwell sm_121 S4X-KV paged decode (tc_mqa256)
+│   │   ├── s4x_kv_v1_dsa_sm121.{h,cu}  # Blackwell sm_121 Sparse DSA S4X-KV (D=256)
+│   │   └── gb10_ceiling.cu, bench_all_sm121.cu, verify_sm121_extra.cu
 │   └── rocm_gfx1200/
 │       ├── s4x_gemm_v1p1_gfx1200.{h,hip} # RDNA 4 gfx1200 Wave32 WMMA INT8 Weight kernels
 │       ├── s4x_bench_v1p1_gfx1200.hip  # 800-case verifier & hipBLASLt benchmark
@@ -151,6 +188,7 @@ s4x/
 │   ├── cli.py                          # Layer-by-layer HuggingFace model quantization CLI
 │   └── test_quantizer.py               # Automated CPU 0-bit parity & 256 B alignment test suite
 ├── adapters/
+│   ├── vllm/s4x_rpq_cuda/              # vLLM V1 CUDA sm_86 Weight + MoE + S4X-KV4 + 3-Tier NVMe plugin
 │   ├── vllm/s4x_rpq_vllm/              # vLLM S4X-RPQ weight plugin (ROCm gfx1200 + fused W8A16 lm_head)
 │   ├── vllm/s4x_kv_vllm/               # vLLM V1 AttentionBackend + PyTorch SymInt custom ops
 │   └── tensorfold/                     # TensorFold Zig CUDA Driver + C-ABI FFI bindings
@@ -202,7 +240,7 @@ Builds `libs4x_gemm_v1p1_gfx1200.so` / `libs4x_kv_v1_gfx1200.so` via `hipcc --of
 - [x] Standalone `v1.1` Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
 - [x] `S4X-RPQ` `vLLM` ROCm `gfx1200` weight plugin (`adapters/vllm/s4x_rpq_vllm/`, verified `21B + MTP` dual-serving on `16 GB` RX 9060 XT)
 - [x] Pure C11 `s4x_fused_moe_v1p1_sm86`, `s4x_kv_v1_dsa_sm86`, and `s4x_kv_tier_v1` 3-Tier `1M`-token offload (`CUDA sm_86` + `ROCm gfx1200`)
-- [ ] `S4X-RPQ` `vLLM` CUDA `sm_86` plugin parity, `RHT-64` kernel fallback, and E2E Weight+KV hybrid runtime integration
+- [x] NVIDIA Blackwell (`sm_121` / DGX Spark GB10) & Tuned Ampere (`sm_86`) `0`-spill kernel suites (`kernels/cuda_sm121/`, `kernels/cuda_sm86/`), `RHT-64` fallback, `vLLM` CUDA `sm_86` plugin (`adapters/vllm/s4x_rpq_cuda/`), and E2E `NemoChonk-95B` `384K` Weight+KV+3-Tier serving on `4× RTX 3060`
 
 ---
 

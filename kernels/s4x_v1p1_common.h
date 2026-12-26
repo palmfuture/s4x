@@ -19,7 +19,8 @@ typedef enum {
 
 typedef enum {
     S4X_V1P1_ACT_TOK  = 0, /* per-token symmetric INT8: s_act[M] */
-    S4X_V1P1_ACT_B128 = 1  /* per-128-K block symmetric INT8: s_act[M, K/128] */
+    S4X_V1P1_ACT_B128 = 1,
+    S4X_V1P1_ACT_B64  = 2  /* per-64-K block symmetric INT8: s_act[M, K/64] */
 } s4x_v1p1_act_mode_t;
 
 #ifdef __cplusplus

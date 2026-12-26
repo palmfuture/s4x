@@ -96,6 +96,31 @@ cudaError_t s4x_v1p1_sm86_rht128_unrot_f16(
     cudaStream_t stream
 );
 
+
+cudaError_t s4x_v1p1_sm86_gemm_f16_rht64(
+    const int8_t *d_A, const float *d_s_act, const uint8_t *d_q_data,
+    const float *d_s_row_eff, const s4x_v1p1_sm86_tables_t *tbls,
+    const int8_t *d_sign_v64, const half *d_bias, half *d_Y_f16,
+    int M, int N, int K, s4x_v1p1_rate_t rate, s4x_v1p1_act_mode_t act_mode,
+    int force_mode, int split_k, float *d_workspace_f32, cudaStream_t stream
+);
+cudaError_t s4x_v1p1_sm86_fused_rht64_quant_a8(
+    const half *d_X_f16, const int8_t *d_sign_u64, int8_t *d_A_s8,
+    float *d_s_act, int M, int K, s4x_v1p1_act_mode_t act_mode, cudaStream_t stream
+);
+cudaError_t s4x_v1p1_sm86_rht64_unrot_f16(
+    const half *d_Y_rot, const int8_t *d_sign_v64, const half *d_bias,
+    half *d_Y_out, int M, int N, cudaStream_t stream
+);
+
+cudaError_t s4x_v1p1_sm86_gemm_bf16_decode(
+    const int8_t *d_A, const float *d_s_act, const uint8_t *d_q_data,
+    const float *d_s_row_eff, const s4x_v1p1_sm86_tables_t *tbls,
+    const int8_t *d_sign_v128, const half *d_bias, void *d_Y_bf16,
+    int M, int N, int K, s4x_v1p1_rate_t rate, s4x_v1p1_act_mode_t act_mode,
+    int split_k, float *d_workspace_f32, cudaStream_t stream
+);
+
 #ifdef __cplusplus
 }
 #endif

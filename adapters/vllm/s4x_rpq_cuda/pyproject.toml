@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s4x-vllm-cuda"
+version = "1.2.0"
+description = "S4X-RPQ v1.1 Tuned NVIDIA Ampere (sm_86) CUDA quantization plugin for vLLM"
+requires-python = ">=3.10"
+
+[project.entry-points."vllm.general_plugins"]
+s4x_rpq_cuda = "s4x_vllm_cuda:register"
+
+[tool.setuptools.packages.find]
+include = ["s4x_vllm_cuda*"]
+
+[tool.setuptools.package-data]
+s4x_vllm_cuda = ["*.so"]

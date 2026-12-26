@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="430" viewBox="0 0 780 430">
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="s4xAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="s4xBest" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="baseBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .title { font: 700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f8fafc; }
+    .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94a3b8; }
+    .label { font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e2e8f0; }
+    .label-muted { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94a3b8; }
+    .val { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #f8fafc; }
+    .val-sub { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #38bdf8; }
+    .val-muted { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #cbd5e1; }
+    .axis { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #64748b; }
+    .note { font: 400 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
+    .badge { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #34d399; }
+  </style>
+
+<rect x="1" y="1" width="778" height="428" rx="12" fill="url(#bg)" stroke="#1e293b" stroke-width="1.5"/>
+<text x="22" y="32" class="title">Decode Latency (M = 1) — AMD RX 9060 XT (gfx1200, RDNA 4)</text>
+<text x="22" y="52" class="subtitle">12B_mlp_up (15360 × 3840), High-Entropy Weights, 32 MiB Cache Flush (Lower is Better ↓)</text>
+<line x1="200.0" y1="88" x2="200.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="200.0" y="389" text-anchor="middle" class="axis">0 µs</text>
+<line x1="269.0" y1="88" x2="269.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="269.0" y="389" text-anchor="middle" class="axis">100 µs</text>
+<line x1="338.0" y1="88" x2="338.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="338.0" y="389" text-anchor="middle" class="axis">200 µs</text>
+<line x1="407.0" y1="88" x2="407.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="407.0" y="389" text-anchor="middle" class="axis">300 µs</text>
+<line x1="476.0" y1="88" x2="476.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="476.0" y="389" text-anchor="middle" class="axis">400 µs</text>
+<line x1="545.0" y1="88" x2="545.0" y2="370" stroke="#1e293b" stroke-width="1"/>
+<text x="545.0" y="389" text-anchor="middle" class="axis">500 µs</text>
+<line x1="265.5" y1="84" x2="265.5" y2="372" stroke="#34d399" stroke-width="1.5" stroke-dasharray="5,4"/>
+<text x="265.5" y="79" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700" fill="#34d399">S4X 3.0b (94.9 µs)</text>
+<text x="188" y="111.5" text-anchor="end" class="label">S4X-RPQ 2.5b (18.4 MB)</text>
+<rect x="200" y="96" width="65.5" height="22" rx="5" fill="url(#s4xBest)"/>
+<text x="273.5" y="111.5" class="val">94.9 µs</text>
+<text x="760" y="111.5" text-anchor="end" class="badge">3.75x FP8 · 4.95x BF16</text>
+<text x="188" y="151.5" text-anchor="end" class="label">S4X-RPQ 3.0b (22.1 MB)</text>
+<rect x="200" y="136" width="65.5" height="22" rx="5" fill="url(#s4xBest)"/>
+<text x="273.5" y="151.5" class="val">94.9 µs</text>
+<text x="760" y="151.5" text-anchor="end" class="badge">3.75x FP8 · 72.9% MBU</text>
+<text x="188" y="191.5" text-anchor="end" class="label">S4X-RPQ 3.5b (25.8 MB)</text>
+<rect x="200" y="176" width="82.2" height="22" rx="5" fill="url(#s4xAccent)"/>
+<text x="290.2" y="191.5" class="val">119.1 µs</text>
+<text x="760" y="191.5" text-anchor="end" class="val-sub">2.99x FP8 · 67.8% MBU</text>
+<text x="188" y="231.5" text-anchor="end" class="label">S4X-RPQ 4.0b (29.5 MB)</text>
+<rect x="200" y="216" width="116.3" height="22" rx="5" fill="url(#s4xAccent)"/>
+<text x="324.3" y="231.5" class="val">168.6 µs</text>
+<text x="760" y="231.5" text-anchor="end" class="val-sub">2.11x FP8 · 54.7% MBU</text>
+<text x="188" y="271.5" text-anchor="end" class="label-muted">hipBLASLt INT8 (59 MB)</text>
+<rect x="200" y="256" width="237.2" height="22" rx="5" fill="url(#baseBar)"/>
+<text x="445.2" y="271.5" class="val-muted">343.8 µs</text>
+<text x="760" y="271.5" text-anchor="end" class="axis">1.37x vs BF16</text>
+<text x="188" y="311.5" text-anchor="end" class="label-muted">hipBLASLt FP8 (59 MB)</text>
+<rect x="200" y="296" width="245.3" height="22" rx="5" fill="url(#baseBar)"/>
+<text x="453.3" y="311.5" class="val-muted">355.5 µs</text>
+<text x="760" y="311.5" text-anchor="end" class="axis">1.32x vs BF16</text>
+<text x="188" y="351.5" text-anchor="end" class="label-muted">hipBLASLt BF16 (118 MB)</text>
+<rect x="200" y="336" width="324.2" height="22" rx="5" fill="url(#baseBar)"/>
+<text x="532.2" y="351.5" class="val-muted">469.8 µs</text>
+<text x="760" y="351.5" text-anchor="end" class="axis">1.00x Baseline</text>
+<text x="22" y="414" class="note">Lean 256 B / 1024 B LDS achieves up to 72.9% MBU (12B) and 81.5% MBU (9B 3.5b); E2E RHT-128 adds +6.5% to +7.5%.</text>
+</svg>

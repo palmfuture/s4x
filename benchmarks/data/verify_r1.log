@@ -1,0 +1,26 @@
+tbl_256_fnv1a=0x0f19662e7be14239 min=-81 max=81
+tbl_1024_fnv1a=0x9ffe5b3c57c64899 min=-92 max=92
+rpq_2p5 strip_bytes=320 n_bins=256 out_fnv1a=0xced63656deada4c3 first8=20,30,14,-25,9,0,38,37
+rpq_3p0 strip_bytes=384 n_bins=256 out_fnv1a=0x10a882b3862843e1 first8=14,20,-10,42,6,-23,12,0
+rpq_3p5 strip_bytes=448 n_bins=256 out_fnv1a=0xee213f5ca610810b first8=-55,14,-43,-1,81,37,4,13
+rpq_4p0 strip_bytes=512 n_bins=1024 out_fnv1a=0x10038a57722dab30 first8=7,1,7,-40,-31,-29,-3,14
+[C99 v1.1 reference output]
+  tbl_256_fnv1a=0x0f19662e7be14239 min=-81 max=81
+  tbl_1024_fnv1a=0x9ffe5b3c57c64899 min=-92 max=92
+  rpq_2p5 strip_bytes=320 n_bins=256 out_fnv1a=0xced63656deada4c3 first8=20,30,14,-25,9,0,38,37
+  rpq_3p0 strip_bytes=384 n_bins=256 out_fnv1a=0x10a882b3862843e1 first8=14,20,-10,42,6,-23,12,0
+  rpq_3p5 strip_bytes=448 n_bins=256 out_fnv1a=0xee213f5ca610810b first8=-55,14,-43,-1,81,37,4,13
+  rpq_4p0 strip_bytes=512 n_bins=1024 out_fnv1a=0x10038a57722dab30 first8=7,1,7,-40,-31,-29,-3,14
+  [PASS 0-bit mismatch] rpq_2p5 (n_bins=256): fnv1a=0xced63656deada4c3 sha256=017c3ad68b826cb9
+  [PASS 0-bit mismatch] rpq_3p0 (n_bins=256): fnv1a=0x10a882b3862843e1 sha256=319a043f9f93b827
+  [PASS 0-bit mismatch] rpq_3p5 (n_bins=256): fnv1a=0xee213f5ca610810b sha256=f1b9e9e4a11cdb1a
+  [PASS 0-bit mismatch] rpq_4p0 (n_bins=1024): fnv1a=0x10038a57722dab30 sha256=f18dcee77a569d57
+Saved /work/s4x_spec/test_vectors_v1p1.json
+GPU[0]: AMD Radeon RX 9060 XT (arch=gfx1200, 16 WGPs/CUs, L2=4.0 MiB, LDS/block=64 KiB, warp=32)
+=== Gate 2R.1: Bit-Exactness Verification (HIP gfx1200 v1.1 vs C99 Reference) ===
+  [PASS] 2.5b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=3.05e-05 | Fused-RHT128 max_err=2.44e-04
+  [PASS] 3.0b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=1.53e-05 | Fused-RHT128 max_err=1.22e-04
+  [PASS] 3.5b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=6.10e-05 | Fused-RHT128 max_err=1.22e-04
+  [PASS] 4.0b (n_bins=1024): 36 INT32 configs -> 0 mismatches | FP16 err=6.10e-05 | Fused-RHT128 max_err=1.22e-04
+  [PASS] Fused RHT-128 (a8_tok ) round-trip SQNR = 42.31 dB
+  [PASS] Fused RHT-128 (a8_b128) round-trip SQNR = 43.76 dB

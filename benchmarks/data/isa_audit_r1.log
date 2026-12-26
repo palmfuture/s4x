@@ -1,0 +1,1044 @@
+s4x_gemm_v1p1_gfx1200.hip:536:0: Function Name: _Z33s4x_v1p1_decode_reduce_f16_kernelPKfPKaPK6__halfPS3_iii
+s4x_gemm_v1p1_gfx1200.hip:536:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:536:0:     VGPRs: 17
+s4x_gemm_v1p1_gfx1200.hip:536:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:536:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:536:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:536:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:536:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:536:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:1000:0: Function Name: _Z33s4x_v1p1_rht128_quant_b128_kernelPK6__halfPKaPaPfii
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     TotalSGPRs: 12
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     VGPRs: 21
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1000:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:1046:0: Function Name: _Z32s4x_v1p1_rht128_quant_tok_kernelPK6__halfPKaPaPfii
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     TotalSGPRs: 18
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     VGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1046:0:     LDS Size [bytes/block]: 32
+s4x_gemm_v1p1_gfx1200.hip:1117:0: Function Name: _Z32s4x_v1p1_rht128_unrot_f16_kernelPK6__halfPKaS1_PS_ii
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     TotalSGPRs: 12
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     VGPRs: 17
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:1117:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 20
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 86
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 42
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 23
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 70
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 22
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 105
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 23
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 148
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 25
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 135
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 20
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 78
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 42
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 82
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 22
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 68
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 21
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 105
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 22
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 87
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 144
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 134
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 20
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 64
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 44
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 68
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 75
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 109
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 93
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 153
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 29
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 140
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 20
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 85
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 79
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb1EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 43
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 83
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 72
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 107
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 24
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 152
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 139
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 86
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 48
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 70
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 108
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 105
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 148
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 33
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 138
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 29
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 135
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 78
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 46
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 82
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 68
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 29
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 108
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 25
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 105
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 87
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 144
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 137
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 134
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 64
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 48
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 68
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 75
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 111
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 109
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 97
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 93
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 153
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 144
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 33
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 140
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 85
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 79
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 48
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 83
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 29
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 72
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 33
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 110
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 107
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 12
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 94
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi128ELi128ELi32ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 29
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 152
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 142
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 139
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 89
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 40
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 60
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 51
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 143
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 141
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 127
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 121
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 37
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 216
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 7
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 89
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 40
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 82
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 60
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 90
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 256
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 27
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 88
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 143
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 141
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 126
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 122
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 216
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 7
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 28
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 92
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 42
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 68
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 62
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 76
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 1152
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 34
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 95
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 147
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 9
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 143
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 40
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 133
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 129
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 41
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 224
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 6
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 26
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 86
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 41
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 83
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:350:0: Function Name: _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi1ELb0EEvPKaPKfPKhS3_S1_PvPfiiii
+s4x_gemm_v1p1_gfx1200.hip:350:0:     TotalSGPRs: 60
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs: 91
+s4x_gemm_v1p1_gfx1200.hip:350:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:350:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:350:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:350:0:     LDS Size [bytes/block]: 2048
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 30
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 92
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 16
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 36
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 143
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 32
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 143
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 130
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi128ELi128ELi32ELi32ELi16ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 31
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 127
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 10
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0: Function Name: _Z28s4x_v1p1_prefill_wmma_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+s4x_gemm_v1p1_gfx1200.hip:619:0:     TotalSGPRs: 38
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs: 223
+s4x_gemm_v1p1_gfx1200.hip:619:0:     ScratchSize [bytes/lane]: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Dynamic Stack: False
+s4x_gemm_v1p1_gfx1200.hip:619:0:     Occupancy [waves/SIMD]: 6
+s4x_gemm_v1p1_gfx1200.hip:619:0:     SGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     VGPRs Spill: 0
+s4x_gemm_v1p1_gfx1200.hip:619:0:     LDS Size [bytes/block]: 0

@@ -53,6 +53,643 @@ static const s4x_v1p1_profile_t PROFS[4] = {
 static const char *RATE_NAMES[4] = {"2.5b", "3.0b", "3.5b", "4.0b"};
 static const double RATE_BPW[4]  = {2.5, 3.0, 3.5, 4.0};
 
+static void host_fwht128_f64(double v[128]) {
+    for (int len = 1; len < 128; len <<= 1) {
+        for (int i = 0; i < 128; i += (len << 1)) {
+            for (int j = 0; j < len; ++j) {
+                double a = v[i + j];
+                double b = v[i + j + len];
+                v[i + j]       = a + b;
+                v[i + j + len] = a - b;
+            }
+        }
+    }
+    const double inv_sqrt128 = 1.0 / sqrt(128.0);
+    for (int i = 0; i < 128; ++i) v[i] *= inv_sqrt128;
+}
+
+static void host_decode_w_blocks(
+    const uint8_t *h_q,
+    const s4x_v1p1_profile_t *prof,
+    const int8_t *h_tbl,
+    int K,
+    const std::vector<int> &col_blocks_128,
+    std::vector<int8_t> &W_out
+) {
+    int k_tiles = K / 64;
+    int total_cols = (int)col_blocks_128.size() * 128;
+    W_out.resize((size_t)total_cols * (size_t)K);
+    int8_t strip_q[1024];
+    for (size_t bi = 0; bi < col_blocks_128.size(); ++bi) {
+        int nt_base = col_blocks_128[bi] * 8;
+        for (int dt = 0; dt < 8; ++dt) {
+            int nt = nt_base + dt;
+            for (int kt = 0; kt < k_tiles; ++kt) {
+                const uint8_t *src = h_q + ((size_t)(nt * k_tiles + kt) * prof->strip_bytes);
+                s4x_v1p1_decode_strip_s8(src, prof, h_tbl, strip_q);
+                for (int r = 0; r < 16; ++r) {
+                    size_t dst_row = bi * 128 + (size_t)dt * 16 + (size_t)r;
+                    memcpy(W_out.data() + dst_row * (size_t)K + (size_t)(kt * 64), strip_q + r * 64, 64);
+                }
+            }
+        }
+    }
+}
+
+static void host_ref_gemm_f64_blocks(
+    const int8_t *h_A,
+    const int8_t *W_blocks,
+    const float *h_sact,
+    const float *h_srow,
+    int M, int K,
+    s4x_v1p1_act_mode_t act_mode,
+    const std::vector<int> &col_blocks_128,
+    std::vector<double> &Y_rot_out
+) {
+    int num_cols = (int)col_blocks_128.size() * 128;
+    int k_blocks = K / 128;
+    Y_rot_out.resize((size_t)M * (size_t)num_cols);
+    for (int m = 0; m < M; ++m) {
+        const int8_t *a_row = h_A + (size_t)m * (size_t)K;
+        for (size_t bi = 0; bi < col_blocks_128.size(); ++bi) {
+            int gn_base = col_blocks_128[bi] * 128;
+            for (int j = 0; j < 128; ++j) {
+                int c = (int)bi * 128 + j;
+                const int8_t *w_row = W_blocks + (size_t)c * (size_t)K;
+                double val = 0.0;
+                if (act_mode == S4X_V1P1_ACT_TOK) {
+                    int64_t acc = 0;
+                    for (int k = 0; k < K; ++k) acc += (int64_t)a_row[k] * (int64_t)w_row[k];
+                    val = (double)acc * (double)h_sact[m] * (double)h_srow[gn_base + j];
+                } else {
+                    double fsum = 0.0;
+                    for (int kb = 0; kb < k_blocks; ++kb) {
+                        int64_t bacc = 0;
+                        const int8_t *ap = a_row + kb * 128;
+                        const int8_t *wp = w_row + kb * 128;
+                        for (int dk = 0; dk < 128; ++dk) bacc += (int64_t)ap[dk] * (int64_t)wp[dk];
+                        fsum += (double)bacc * (double)h_sact[(size_t)m * k_blocks + kb];
+                    }
+                    val = fsum * (double)h_srow[gn_base + j];
+                }
+                Y_rot_out[(size_t)m * num_cols + c] = val;
+            }
+        }
+    }
+}
+
+static void host_apply_epilogue_f64_blocks(
+    const std::vector<double> &Y_rot,
+    const int8_t *h_sign_v128,
+    const __half *h_bias,
+    int M,
+    const std::vector<int> &col_blocks_128,
+    std::vector<double> &Y_ref_out
+) {
+    int num_cols = (int)col_blocks_128.size() * 128;
+    Y_ref_out.resize((size_t)M * (size_t)num_cols);
+    double tmp[128];
+    for (int m = 0; m < M; ++m) {
+        for (size_t bi = 0; bi < col_blocks_128.size(); ++bi) {
+            int gn_base = col_blocks_128[bi] * 128;
+            for (int j = 0; j < 128; ++j) tmp[j] = Y_rot[(size_t)m * num_cols + bi * 128 + j];
+            if (h_sign_v128 != nullptr) {
+                host_fwht128_f64(tmp);
+                for (int j = 0; j < 128; ++j) tmp[j] *= (double)h_sign_v128[j];
+            }
+            if (h_bias != nullptr) {
+                for (int j = 0; j < 128; ++j) tmp[j] += (double)__half2float(h_bias[gn_base + j]);
+            }
+            for (int j = 0; j < 128; ++j) Y_ref_out[(size_t)m * num_cols + bi * 128 + j] = tmp[j];
+        }
+    }
+}
+
+// ============================================================================
+// 1b. Edge-Case Suite A: Prefill vs Decode Bias Consistency (d_sign == NULL, d_bias != NULL)
+// ============================================================================
+static void run_verify_bias_consistency(
+    const s4x_v1p1_gfx1200_tables_t *tbls,
+    const int8_t h_tbl_256[256],
+    const int8_t h_tbl_1024[1024]
+) {
+    printf("=== Gate 2R.2: Prefill vs Decode Bias Consistency (d_sign_v128==NULL, d_bias!=NULL) ===\n");
+    const int N = 256, K = 256;
+    const int MAX_M = 128;
+    const int test_Ms[] = {1, 4, 8, 16, 64, 128};
+    const std::vector<int> all_blocks = {0, 1};
+
+    uint32_t rng = 0x51A5B1A5u;
+    std::vector<int8_t> h_A((size_t)MAX_M * K);
+    for (size_t i = 0; i < h_A.size(); ++i) h_A[i] = (int8_t)((int)(rng_next(rng) % 255) - 127);
+
+    std::vector<float> h_sact_tok(MAX_M), h_sact_b128((size_t)MAX_M * (K / 128)), h_srow(N);
+    for (int m = 0; m < MAX_M; ++m) h_sact_tok[m] = 0.0015f + 0.0001f * (m % 9);
+    for (size_t i = 0; i < h_sact_b128.size(); ++i) h_sact_b128[i] = 0.0015f + 0.0001f * (i % 7);
+    for (int n = 0; n < N; ++n) h_srow[n] = 0.0006f + 0.00003f * (n % 13);
+
+    // Non-zero random bias in [-2.0, +2.0] so any dropped/mis-indexed bias fails immediately
+    std::vector<__half> h_bias(N);
+    for (int n = 0; n < N; ++n) {
+        int r = (int)(rng_next(rng) % 4001) - 2000;
+        if (r == 0) r = 373;
+        h_bias[n] = __float2half((float)r * 0.001f);
+    }
+
+    int8_t *d_A = nullptr;
+    float *d_sa_tok = nullptr, *d_sa_b128 = nullptr, *d_sr = nullptr, *d_ws = nullptr;
+    __half *d_bias = nullptr, *d_Y = nullptr;
+    HIP_CHECK(hipMalloc(&d_A, h_A.size()));
+    HIP_CHECK(hipMalloc(&d_sa_tok, h_sact_tok.size() * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_sa_b128, h_sact_b128.size() * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_sr, h_srow.size() * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_ws, (size_t)8 * 8 * N * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_bias, h_bias.size() * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_Y, (size_t)MAX_M * N * sizeof(__half)));
+    HIP_CHECK(hipMemcpy(d_A, h_A.data(), h_A.size(), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_sa_tok, h_sact_tok.data(), h_sact_tok.size() * sizeof(float), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_sa_b128, h_sact_b128.data(), h_sact_b128.size() * sizeof(float), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_sr, h_srow.data(), h_srow.size() * sizeof(float), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), h_bias.size() * sizeof(__half), hipMemcpyHostToDevice));
+
+    int total_pass = 0;
+    double max_ref_err = 0.0;
+    double max_overlap_tok_diff = 0.0;
+    double max_overlap_b128_diff = 0.0;
+
+    for (int ri = 0; ri < 4; ++ri) {
+        s4x_v1p1_rate_t rate = (s4x_v1p1_rate_t)ri;
+        const s4x_v1p1_profile_t &prof = PROFS[ri];
+        const int8_t *h_tbl = (prof.n_bins == 256u) ? h_tbl_256 : h_tbl_1024;
+        size_t q_bytes = (size_t)(N / 16) * (K / 64) * prof.strip_bytes;
+        std::vector<uint8_t> h_q(q_bytes);
+        uint32_t qrng = 0xB1A50001u + (uint32_t)ri * 7919u;
+        for (size_t i = 0; i < q_bytes; ++i) h_q[i] = (uint8_t)(rng_next(qrng) & 0xFFu);
+
+        uint8_t *d_q = nullptr;
+        HIP_CHECK(hipMalloc(&d_q, q_bytes));
+        HIP_CHECK(hipMemcpy(d_q, h_q.data(), q_bytes, hipMemcpyHostToDevice));
+
+        std::vector<int8_t> W_full;
+        host_decode_w_blocks(h_q.data(), &prof, h_tbl, K, all_blocks, W_full);
+
+        for (int am = 0; am < 2; ++am) {
+            s4x_v1p1_act_mode_t act_m = (am == 0) ? S4X_V1P1_ACT_TOK : S4X_V1P1_ACT_B128;
+            const float *h_sa = (am == 0) ? h_sact_tok.data() : h_sact_b128.data();
+            const float *d_sa = (am == 0) ? d_sa_tok : d_sa_b128;
+
+            std::vector<double> Y_rot_f64, Y_ref_f64;
+            host_ref_gemm_f64_blocks(h_A.data(), W_full.data(), h_sa, h_srow.data(), MAX_M, K, act_m, all_blocks, Y_rot_f64);
+            host_apply_epilogue_f64_blocks(Y_rot_f64, nullptr, h_bias.data(), MAX_M, all_blocks, Y_ref_f64);
+
+            // Capture Mode 1 (M=8, sk=1) output as Decode baseline for overlapping-row consistency
+            HIP_CHECK(hipMemset(d_Y, 0, (size_t)8 * N * sizeof(__half)));
+            HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, d_bias, d_Y,
+                                                8, N, K, rate, act_m, 1, 1, d_ws, 0));
+            HIP_CHECK(hipDeviceSynchronize());
+            std::vector<__half> h_mode1_m8((size_t)8 * N);
+            HIP_CHECK(hipMemcpy(h_mode1_m8.data(), d_Y, h_mode1_m8.size() * sizeof(__half), hipMemcpyDeviceToHost));
+
+            for (int M : test_Ms) {
+                std::vector<int> modes = (M <= 8) ? std::vector<int>{1, 2, 3, 4, 5, 6}
+                                                  : std::vector<int>{2, 3, 4, 5, 6};
+                for (int mode : modes) {
+                    std::vector<int> sks = (mode == 1) ? std::vector<int>{1, 2} : std::vector<int>{1};
+                    for (int sk : sks) {
+                        HIP_CHECK(hipMemset(d_Y, 0, (size_t)M * N * sizeof(__half)));
+                        HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, d_bias, d_Y,
+                                                            M, N, K, rate, act_m, mode, sk, d_ws, 0));
+                        HIP_CHECK(hipDeviceSynchronize());
+                        std::vector<__half> h_Y((size_t)M * N);
+                        HIP_CHECK(hipMemcpy(h_Y.data(), d_Y, h_Y.size() * sizeof(__half), hipMemcpyDeviceToHost));
+
+                        double cfg_ref_err = 0.0;
+                        double cfg_ovl_diff = 0.0;
+                        int ovl_rows = (M < 8) ? M : 8;
+                        for (int m = 0; m < M; ++m) {
+                            for (int n = 0; n < N; ++n) {
+                                size_t idx = (size_t)m * N + n;
+                                double gpu_v = (double)__half2float(h_Y[idx]);
+                                double err = fabs(gpu_v - Y_ref_f64[idx]);
+                                if (err > cfg_ref_err) cfg_ref_err = err;
+                                if (m < ovl_rows && mode >= 2) {
+                                    double d = fabs(gpu_v - (double)__half2float(h_mode1_m8[idx]));
+                                    if (d > cfg_ovl_diff) cfg_ovl_diff = d;
+                                }
+                            }
+                        }
+                        if (cfg_ref_err > max_ref_err) max_ref_err = cfg_ref_err;
+                        if (am == 0 && cfg_ovl_diff > max_overlap_tok_diff) max_overlap_tok_diff = cfg_ovl_diff;
+                        if (am == 1 && cfg_ovl_diff > max_overlap_b128_diff) max_overlap_b128_diff = cfg_ovl_diff;
+
+                        if (cfg_ref_err >= 1e-2 || (mode >= 2 && cfg_ovl_diff >= 2e-3)) {
+                            fprintf(stderr, "FAILED Bias Consistency rate=%s act=%d M=%d mode=%d sk=%d: ref_err=%.4e ovl_diff=%.4e\n",
+                                    RATE_NAMES[ri], am, M, mode, sk, cfg_ref_err, cfg_ovl_diff);
+                            exit(4);
+                        }
+                        total_pass++;
+                    }
+                }
+            }
+        }
+        HIP_CHECK(hipFree(d_q));
+    }
+
+    HIP_CHECK(hipFree(d_A)); HIP_CHECK(hipFree(d_sa_tok)); HIP_CHECK(hipFree(d_sa_b128));
+    HIP_CHECK(hipFree(d_sr)); HIP_CHECK(hipFree(d_ws)); HIP_CHECK(hipFree(d_bias)); HIP_CHECK(hipFree(d_Y));
+
+    printf("  [PASS] Bias Consistency: %d configs (4 rates x 2 act_modes x M={1,4,8,16,64,128} x Modes 1..6) | max_fp64_err=%.2e | Mode1-vs-Prefill diff: tok=%.2e b128=%.2e\n",
+           total_pass, max_ref_err, max_overlap_tok_diff, max_overlap_b128_diff);
+}
+
+// ============================================================================
+// 1c. Edge-Case Suite B: Default Dispatch (force_mode=0, split_k=0) Correctness
+// ============================================================================
+static void run_verify_default_dispatch(
+    const s4x_v1p1_gfx1200_tables_t *tbls,
+    const int8_t h_tbl_256[256],
+    const int8_t h_tbl_1024[1024]
+) {
+    printf("=== Gate 2R.3: Default Dispatch (force_mode=0, split_k=0) Large-Shape Correctness ===\n");
+    struct DShape { const char *name; int N; int K; };
+    const DShape shapes[] = {
+        {"12B_mlp_up", 15360, 3840},
+        {"attn_4096",   4096, 4096},
+    };
+    const int test_Ms[] = {1, 4, 32, 128};
+    const int MAX_M = 128, MAX_N = 15360, MAX_K = 4096;
+    const size_t max_q_bytes = (size_t)(15360 / 16) * (3840 / 64) * 512;
+
+    uint32_t rng = 0xD15A7C40u;
+    std::vector<int8_t> h_sign(128);
+    for (int i = 0; i < 128; ++i) h_sign[i] = (rng_next(rng) & 1u) ? 1 : -1;
+    std::vector<__half> h_bias(MAX_N);
+    for (int n = 0; n < MAX_N; ++n) {
+        int r = (int)(rng_next(rng) % 3001) - 1500;
+        if (r == 0) r = 211;
+        h_bias[n] = __float2half((float)r * 0.001f);
+    }
+    std::vector<float> h_srow(MAX_N);
+    for (int n = 0; n < MAX_N; ++n) h_srow[n] = 0.0004f + 0.00002f * (n % 17);
+
+    int8_t *d_A = nullptr, *d_sign = nullptr;
+    uint8_t *d_q = nullptr;
+    float *d_sa_tok = nullptr, *d_sa_b128 = nullptr, *d_sr = nullptr, *d_ws = nullptr;
+    __half *d_bias = nullptr, *d_Y_auto = nullptr, *d_Y_ref = nullptr;
+    int32_t *d_C_auto = nullptr, *d_C_ref = nullptr;
+    HIP_CHECK(hipMalloc(&d_A, (size_t)MAX_M * MAX_K));
+    HIP_CHECK(hipMalloc(&d_sign, 128));
+    HIP_CHECK(hipMalloc(&d_q, max_q_bytes));
+    HIP_CHECK(hipMalloc(&d_sa_tok, (size_t)MAX_M * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_sa_b128, (size_t)MAX_M * (MAX_K / 128) * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_sr, (size_t)MAX_N * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_ws, (size_t)12 * 8 * MAX_N * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_bias, (size_t)MAX_N * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_Y_auto, (size_t)MAX_M * MAX_N * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_Y_ref, (size_t)MAX_M * MAX_N * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_C_auto, (size_t)MAX_M * MAX_N * sizeof(int32_t)));
+    HIP_CHECK(hipMalloc(&d_C_ref, (size_t)MAX_M * MAX_N * sizeof(int32_t)));
+    HIP_CHECK(hipMemcpy(d_sign, h_sign.data(), 128, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), (size_t)MAX_N * sizeof(__half), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_sr, h_srow.data(), (size_t)MAX_N * sizeof(float), hipMemcpyHostToDevice));
+
+    int total_f16_pass = 0;
+    int total_s32_pass = 0;
+    int total_nows_pass = 0;
+    double max_fp64_err = 0.0;
+    double max_full_diff = 0.0;
+
+    std::vector<uint8_t> h_q(max_q_bytes);
+    std::vector<__half> h_Y_auto((size_t)MAX_M * MAX_N), h_Y_ref((size_t)MAX_M * MAX_N);
+    std::vector<int32_t> h_C_auto((size_t)MAX_M * MAX_N), h_C_ref((size_t)MAX_M * MAX_N);
+
+    for (const auto &sh : shapes) {
+        int N = sh.N, K = sh.K;
+        int n_blocks_128 = N / 128;
+        std::vector<int> sample_blocks = {0, n_blocks_128 / 2, n_blocks_128 - 1};
+
+        std::vector<int8_t> h_A((size_t)MAX_M * K);
+        for (size_t i = 0; i < h_A.size(); ++i) h_A[i] = (int8_t)((int)(rng_next(rng) % 255) - 127);
+        std::vector<float> h_sact_tok(MAX_M), h_sact_b128((size_t)MAX_M * (K / 128));
+        for (int m = 0; m < MAX_M; ++m) h_sact_tok[m] = 0.0005f + 0.00003f * (m % 11);
+        for (size_t i = 0; i < h_sact_b128.size(); ++i) h_sact_b128[i] = 0.0005f + 0.00003f * (i % 7);
+
+        HIP_CHECK(hipMemcpy(d_A, h_A.data(), h_A.size(), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_sa_tok, h_sact_tok.data(), h_sact_tok.size() * sizeof(float), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_sa_b128, h_sact_b128.data(), h_sact_b128.size() * sizeof(float), hipMemcpyHostToDevice));
+
+        for (int ri = 0; ri < 4; ++ri) {
+            s4x_v1p1_rate_t rate = (s4x_v1p1_rate_t)ri;
+            const s4x_v1p1_profile_t &prof = PROFS[ri];
+            const int8_t *h_tbl = (prof.n_bins == 256u) ? h_tbl_256 : h_tbl_1024;
+            size_t q_bytes = (size_t)(N / 16) * (K / 64) * prof.strip_bytes;
+            uint32_t qrng = 0x77700011u + (uint32_t)ri * 13331u + (uint32_t)N;
+            for (size_t i = 0; i < q_bytes; ++i) h_q[i] = (uint8_t)(rng_next(qrng) & 0xFFu);
+            HIP_CHECK(hipMemcpy(d_q, h_q.data(), q_bytes, hipMemcpyHostToDevice));
+
+            std::vector<int8_t> W_sample;
+            host_decode_w_blocks(h_q.data(), &prof, h_tbl, K, sample_blocks, W_sample);
+
+            // Verify exact INT32 default dispatch (force_mode=0, split_k=0) vs Mode 2 (sk=1)
+            for (int M : test_Ms) {
+                size_t elems = (size_t)M * N;
+                HIP_CHECK(hipMemset(d_C_auto, 0, elems * sizeof(int32_t)));
+                HIP_CHECK(hipMemset(d_C_ref,  0, elems * sizeof(int32_t)));
+                HIP_CHECK(s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C_auto, M, N, K, rate, 0, 0, 0));
+                HIP_CHECK(s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C_ref,  M, N, K, rate, 2, 1, 0));
+                HIP_CHECK(hipDeviceSynchronize());
+                HIP_CHECK(hipMemcpy(h_C_auto.data(), d_C_auto, elems * sizeof(int32_t), hipMemcpyDeviceToHost));
+                HIP_CHECK(hipMemcpy(h_C_ref.data(),  d_C_ref,  elems * sizeof(int32_t), hipMemcpyDeviceToHost));
+                for (size_t i = 0; i < elems; ++i) {
+                    if (h_C_auto[i] != h_C_ref[i]) {
+                        fprintf(stderr, "FAILED Default Dispatch s32 %s %s M=%d idx=%zu: auto=%d ref=%d\n",
+                                sh.name, RATE_NAMES[ri], M, i, h_C_auto[i], h_C_ref[i]);
+                        exit(5);
+                    }
+                }
+                total_s32_pass++;
+            }
+
+            for (int am = 0; am < 2; ++am) {
+                s4x_v1p1_act_mode_t act_m = (am == 0) ? S4X_V1P1_ACT_TOK : S4X_V1P1_ACT_B128;
+                const float *h_sa = (am == 0) ? h_sact_tok.data() : h_sact_b128.data();
+                const float *d_sa = (am == 0) ? d_sa_tok : d_sa_b128;
+
+                std::vector<double> Y_rot_f64;
+                host_ref_gemm_f64_blocks(h_A.data(), W_sample.data(), h_sa, h_srow.data(), MAX_M, K, act_m, sample_blocks, Y_rot_f64);
+
+                for (int epi = 0; epi < 4; ++epi) {
+                    const int8_t *use_sign_h = (epi & 1) ? h_sign.data() : nullptr;
+                    const int8_t *use_sign_d = (epi & 1) ? d_sign : nullptr;
+                    const __half *use_bias_h = (epi & 2) ? h_bias.data() : nullptr;
+                    const __half *use_bias_d = (epi & 2) ? d_bias : nullptr;
+
+                    std::vector<double> Y_ref_f64;
+                    host_apply_epilogue_f64_blocks(Y_rot_f64, use_sign_h, use_bias_h, MAX_M, sample_blocks, Y_ref_f64);
+
+                    for (int M : test_Ms) {
+                        size_t elems = (size_t)M * N;
+                        HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, use_sign_d, use_bias_d, d_Y_auto,
+                                                            M, N, K, rate, act_m, 0, 0, d_ws, 0));
+                        HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, use_sign_d, use_bias_d, d_Y_ref,
+                                                            M, N, K, rate, act_m, 2, 1, d_ws, 0));
+                        HIP_CHECK(hipDeviceSynchronize());
+                        HIP_CHECK(hipMemcpy(h_Y_auto.data(), d_Y_auto, elems * sizeof(__half), hipMemcpyDeviceToHost));
+                        HIP_CHECK(hipMemcpy(h_Y_ref.data(),  d_Y_ref,  elems * sizeof(__half), hipMemcpyDeviceToHost));
+
+                        double cfg_full_diff = 0.0;
+                        for (size_t i = 0; i < elems; ++i) {
+                            double d = fabs((double)__half2float(h_Y_auto[i]) - (double)__half2float(h_Y_ref[i]));
+                            if (d > cfg_full_diff) cfg_full_diff = d;
+                        }
+                        double cfg_fp64_err = 0.0;
+                        int num_cols = (int)sample_blocks.size() * 128;
+                        for (int m = 0; m < M; ++m) {
+                            for (size_t bi = 0; bi < sample_blocks.size(); ++bi) {
+                                int gn_base = sample_blocks[bi] * 128;
+                                for (int j = 0; j < 128; ++j) {
+                                    double gpu_v = (double)__half2float(h_Y_auto[(size_t)m * N + gn_base + j]);
+                                    double ref_v = Y_ref_f64[(size_t)m * num_cols + bi * 128 + j];
+                                    double e = fabs(gpu_v - ref_v);
+                                    if (e > cfg_fp64_err) cfg_fp64_err = e;
+                                }
+                            }
+                        }
+                        if (cfg_fp64_err > max_fp64_err) max_fp64_err = cfg_fp64_err;
+                        if (cfg_full_diff > max_full_diff) max_full_diff = cfg_full_diff;
+                        if (cfg_fp64_err >= 1e-2 || cfg_full_diff >= 1e-2) {
+                            fprintf(stderr, "FAILED Default Dispatch f16 %s %s act=%d epi=%d M=%d: fp64_err=%.4e full_diff=%.4e\n",
+                                    sh.name, RATE_NAMES[ri], am, epi, M, cfg_fp64_err, cfg_full_diff);
+                            exit(6);
+                        }
+                        total_f16_pass++;
+
+                        // Also verify decode default dispatch with d_ws==NULL safely falls back to sk=1 when sign==NULL && bias==NULL
+                        if (epi == 0 && M <= 8) {
+                            HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y_auto,
+                                                                M, N, K, rate, act_m, 0, 0, nullptr, 0));
+                            HIP_CHECK(hipDeviceSynchronize());
+                            HIP_CHECK(hipMemcpy(h_Y_auto.data(), d_Y_auto, elems * sizeof(__half), hipMemcpyDeviceToHost));
+                            double nw_diff = 0.0;
+                            for (size_t i = 0; i < elems; ++i) {
+                                double d = fabs((double)__half2float(h_Y_auto[i]) - (double)__half2float(h_Y_ref[i]));
+                                if (d > nw_diff) nw_diff = d;
+                            }
+                            if (nw_diff >= 1e-2) {
+                                fprintf(stderr, "FAILED Default Dispatch d_ws=NULL fallback %s %s act=%d M=%d: diff=%.4e\n",
+                                        sh.name, RATE_NAMES[ri], am, M, nw_diff);
+                                exit(6);
+                            }
+                            total_nows_pass++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HIP_CHECK(hipFree(d_A)); HIP_CHECK(hipFree(d_sign)); HIP_CHECK(hipFree(d_q));
+    HIP_CHECK(hipFree(d_sa_tok)); HIP_CHECK(hipFree(d_sa_b128)); HIP_CHECK(hipFree(d_sr));
+    HIP_CHECK(hipFree(d_ws)); HIP_CHECK(hipFree(d_bias));
+    HIP_CHECK(hipFree(d_Y_auto)); HIP_CHECK(hipFree(d_Y_ref));
+    HIP_CHECK(hipFree(d_C_auto)); HIP_CHECK(hipFree(d_C_ref));
+
+    printf("  [PASS] Default Dispatch (force_mode=0, split_k=0): %d f16 + %d d_ws=NULL + %d s32 configs (15360x3840 & 4096x4096) | max_fp64_err=%.2e | max_full_tensor_diff=%.2e\n",
+           total_f16_pass, total_nows_pass, total_s32_pass, max_fp64_err, max_full_diff);
+}
+
+// ============================================================================
+// 1d. Edge-Case Suite C: Strict Input & Error-Code Validation + Memory Canary
+// ============================================================================
+static void run_verify_input_validation(const s4x_v1p1_gfx1200_tables_t *tbls) {
+    printf("=== Gate 2R.4: Strict Input & Error-Code Validation (Negative Tests + Canary) ===\n");
+    const int M = 16, N = 256, K = 256;
+    const size_t q_bytes = (size_t)(N / 16) * (K / 64) * 512;
+    const size_t y_bytes = (size_t)M * N * sizeof(__half);
+    const size_t c_bytes = (size_t)M * N * sizeof(int32_t);
+    const size_t a_bytes = (size_t)M * K;
+    const size_t sa_bytes = (size_t)M * (K / 128) * sizeof(float);
+
+    int8_t *d_A = nullptr, *d_A_out = nullptr, *d_sign = nullptr;
+    uint8_t *d_q = nullptr;
+    float *d_sa = nullptr, *d_sa_out = nullptr, *d_sr = nullptr, *d_ws = nullptr;
+    __half *d_X = nullptr, *d_bias = nullptr, *d_Y = nullptr;
+    int32_t *d_C = nullptr;
+    HIP_CHECK(hipMalloc(&d_A, a_bytes));
+    HIP_CHECK(hipMalloc(&d_A_out, a_bytes));
+    HIP_CHECK(hipMalloc(&d_sign, 128));
+    HIP_CHECK(hipMalloc(&d_q, q_bytes));
+    HIP_CHECK(hipMalloc(&d_sa, sa_bytes));
+    HIP_CHECK(hipMalloc(&d_sa_out, sa_bytes));
+    HIP_CHECK(hipMalloc(&d_sr, (size_t)N * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_ws, (size_t)8 * M * N * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_X, (size_t)M * K * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_bias, (size_t)N * sizeof(__half)));
+    HIP_CHECK(hipMalloc(&d_Y, y_bytes));
+    HIP_CHECK(hipMalloc(&d_C, c_bytes));
+
+    const uint8_t CANARY = 0xA5u;
+    HIP_CHECK(hipMemset(d_A, 1, a_bytes));
+    HIP_CHECK(hipMemset(d_sign, 1, 128));
+    HIP_CHECK(hipMemset(d_q, 0, q_bytes));
+    HIP_CHECK(hipMemset(d_sa, 0, sa_bytes));
+    HIP_CHECK(hipMemset(d_sr, 0, (size_t)N * sizeof(float)));
+    HIP_CHECK(hipMemset(d_X, 0, (size_t)M * K * sizeof(__half)));
+    HIP_CHECK(hipMemset(d_bias, 0, (size_t)N * sizeof(__half)));
+    HIP_CHECK(hipMemset(d_Y, CANARY, y_bytes));
+    HIP_CHECK(hipMemset(d_C, CANARY, c_bytes));
+    HIP_CHECK(hipMemset(d_A_out, CANARY, a_bytes));
+    HIP_CHECK(hipMemset(d_sa_out, CANARY, sa_bytes));
+
+    int pass_count = 0;
+    auto expect_invalid = [&](const char *label, hipError_t err) {
+        if (err != hipErrorInvalidValue) {
+            fprintf(stderr, "FAILED Validation [%s]: expected hipErrorInvalidValue (%d), got %d (%s)\n",
+                    label, (int)hipErrorInvalidValue, (int)err, hipGetErrorString(err));
+            exit(7);
+        }
+        pass_count++;
+    };
+
+    s4x_v1p1_gfx1200_tables_t bad_tbl_256  = {nullptr, tbls->d_tbl_1024};
+    s4x_v1p1_gfx1200_tables_t bad_tbl_1024 = {tbls->d_tbl_256, nullptr};
+
+    // 1. force_mode=1 with M=16 (M > 8)
+    expect_invalid("f16 force_mode=1 M=16",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 16, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 1, 1, d_ws, 0));
+    expect_invalid("s32 force_mode=1 M=16",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, 16, 256, 256, S4X_V1P1_RATE_3P0, 1, 1, 0));
+
+    // 2. force_mode=-1 and force_mode=7 (no fallthrough to mode 6)
+    expect_invalid("f16 force_mode=-1",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 16, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, -1, 1, d_ws, 0));
+    expect_invalid("f16 force_mode=7",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 16, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 7, 1, d_ws, 0));
+    expect_invalid("s32 force_mode=-1",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, 16, 256, 256, S4X_V1P1_RATE_3P0, -1, 1, 0));
+    expect_invalid("s32 force_mode=7",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, 16, 256, 256, S4X_V1P1_RATE_3P0, 7, 1, 0));
+
+    // 3. Dimension divisibility & non-positive dimensions: N=24 (N%16!=0), K=96 (K%64!=0), M/N/K <= 0
+    expect_invalid("f16 N=24 (N%16!=0)",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 24, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 K=96 (K%64!=0)",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 96, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("s32 N=24 (N%16!=0)",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, 4, 24, 256, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("s32 K=96 (K%64!=0)",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, 4, 256, 96, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("f16 M=0",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 0, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 N=0",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 0, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 K=0",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 0, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+
+    // 4. ACT_MODE=1 with K=192 (K%128!=0)
+    expect_invalid("f16 ACT_B128 K=192",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 192, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_B128, 0, 0, d_ws, 0));
+
+    // 5. d_sign_v128 != NULL with N=192 (N%128!=0) in both decode & prefill
+    expect_invalid("f16 d_sign!=NULL N=192 decode",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, d_sign, nullptr, d_Y, 1, 192, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 1, 1, d_ws, 0));
+    expect_invalid("f16 d_sign!=NULL N=192 prefill",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, d_sign, nullptr, d_Y, 16, 192, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+
+    // 6. use_ws (split_k>1, RHT, or bias in decode) with d_ws == NULL
+    expect_invalid("f16 decode split_k=2 d_ws=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 1, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 1, 2, nullptr, 0));
+    expect_invalid("f16 decode d_sign!=NULL d_ws=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, d_sign, nullptr, d_Y, 1, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 1, 1, nullptr, 0));
+    expect_invalid("f16 decode d_bias!=NULL d_ws=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, d_bias, d_Y, 1, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 1, 1, nullptr, 0));
+    expect_invalid("f16 auto decode d_bias!=NULL d_ws=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, d_bias, d_Y, 1, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, nullptr, 0));
+
+    // 7. Null pointers (d_A, d_qdata, d_Y, d_C, tables, d_s_act, d_s_row_eff) & invalid enums
+    expect_invalid("f16 d_A=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(nullptr, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 d_qdata=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, nullptr, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 d_Y=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, nullptr, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 tbls=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, nullptr, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 tbl_256=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, &bad_tbl_256, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 tbl_1024=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, &bad_tbl_1024, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_4P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 d_s_act=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, nullptr, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 d_s_row_eff=NULL",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, nullptr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("s32 d_A=NULL",
+        s4x_v1p1_gfx1200_gemm_s32(nullptr, d_q, tbls, d_C, 4, 256, 256, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("s32 d_qdata=NULL",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, nullptr, tbls, d_C, 4, 256, 256, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("s32 d_C=NULL",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, nullptr, 4, 256, 256, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("s32 tbls=NULL",
+        s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, nullptr, d_C, 4, 256, 256, S4X_V1P1_RATE_3P0, 0, 0, 0));
+    expect_invalid("f16 invalid rate=4",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, (s4x_v1p1_rate_t)4, S4X_V1P1_ACT_TOK, 0, 0, d_ws, 0));
+    expect_invalid("f16 invalid act_mode=2",
+        s4x_v1p1_gfx1200_gemm_f16(d_A, d_sa, d_q, d_sr, tbls, nullptr, nullptr, d_Y, 4, 256, 256, S4X_V1P1_RATE_3P0, (s4x_v1p1_act_mode_t)2, 0, 0, d_ws, 0));
+
+    // 8. Standalone RHT-128 functions (dim % 128 != 0, null pointers, invalid act_mode)
+    expect_invalid("fused_rht128_quant_a8 K=192 tok",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, d_sign, d_A_out, d_sa_out, 4, 192, S4X_V1P1_ACT_TOK, 0));
+    expect_invalid("fused_rht128_quant_a8 K=192 b128",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, d_sign, d_A_out, d_sa_out, 4, 192, S4X_V1P1_ACT_B128, 0));
+    expect_invalid("fused_rht128_quant_a8 d_X=NULL",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(nullptr, d_sign, d_A_out, d_sa_out, 4, 256, S4X_V1P1_ACT_TOK, 0));
+    expect_invalid("fused_rht128_quant_a8 d_sign=NULL",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, nullptr, d_A_out, d_sa_out, 4, 256, S4X_V1P1_ACT_TOK, 0));
+    expect_invalid("fused_rht128_quant_a8 d_A=NULL",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, d_sign, nullptr, d_sa_out, 4, 256, S4X_V1P1_ACT_TOK, 0));
+    expect_invalid("fused_rht128_quant_a8 d_s_act=NULL",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, d_sign, d_A_out, nullptr, 4, 256, S4X_V1P1_ACT_TOK, 0));
+    expect_invalid("fused_rht128_quant_a8 invalid act_mode=2",
+        s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X, d_sign, d_A_out, d_sa_out, 4, 256, (s4x_v1p1_act_mode_t)2, 0));
+    expect_invalid("rht128_unrot_f16 N=192",
+        s4x_v1p1_gfx1200_rht128_unrot_f16(d_X, d_sign, d_bias, d_Y, 4, 192, 0));
+    expect_invalid("rht128_unrot_f16 d_Y_rot=NULL",
+        s4x_v1p1_gfx1200_rht128_unrot_f16(nullptr, d_sign, d_bias, d_Y, 4, 256, 0));
+    expect_invalid("rht128_unrot_f16 d_sign=NULL",
+        s4x_v1p1_gfx1200_rht128_unrot_f16(d_X, nullptr, d_bias, d_Y, 4, 256, 0));
+    expect_invalid("rht128_unrot_f16 d_Y_out=NULL",
+        s4x_v1p1_gfx1200_rht128_unrot_f16(d_X, d_sign, d_bias, nullptr, 4, 256, 0));
+    expect_invalid("init_tables NULL",
+        s4x_v1p1_gfx1200_init_tables(nullptr));
+
+    // Verify zero sticky HIP errors and zero corrupted bytes across all canary output buffers
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipGetLastError());
+    auto check_canary = [&](const char *name, const void *d_ptr, size_t nbytes) {
+        std::vector<uint8_t> buf(nbytes);
+        HIP_CHECK(hipMemcpy(buf.data(), d_ptr, nbytes, hipMemcpyDeviceToHost));
+        for (size_t i = 0; i < nbytes; ++i) {
+            if (buf[i] != CANARY) {
+                fprintf(stderr, "FAILED Memory Canary [%s]: byte %zu corrupted (0x%02x != 0x%02x)\n",
+                        name, i, buf[i], CANARY);
+                exit(8);
+            }
+        }
+    };
+    check_canary("d_Y", d_Y, y_bytes);
+    check_canary("d_C", d_C, c_bytes);
+    check_canary("d_A_out", d_A_out, a_bytes);
+    check_canary("d_sa_out", d_sa_out, sa_bytes);
+
+    HIP_CHECK(hipFree(d_A)); HIP_CHECK(hipFree(d_A_out)); HIP_CHECK(hipFree(d_sign));
+    HIP_CHECK(hipFree(d_q)); HIP_CHECK(hipFree(d_sa)); HIP_CHECK(hipFree(d_sa_out));
+    HIP_CHECK(hipFree(d_sr)); HIP_CHECK(hipFree(d_ws)); HIP_CHECK(hipFree(d_X));
+    HIP_CHECK(hipFree(d_bias)); HIP_CHECK(hipFree(d_Y)); HIP_CHECK(hipFree(d_C));
+
+    printf("  [PASS] Input Validation: %d/%d negative checks rejected with hipErrorInvalidValue | 0 sticky errors | 0 canary bytes corrupted\n",
+           pass_count, pass_count);
+}
+
 // ============================================================================
 // 1. Strict Bit-Exactness Verification (0 INT32 mismatch + Fused RHT-128 Epilogue)
 // ============================================================================
@@ -248,6 +885,10 @@ static void run_verify(const s4x_v1p1_gfx1200_tables_t *tbls) {
     }
     HIP_CHECK(hipFree(d_sign));
     HIP_CHECK(hipFree(d_bias));
+
+    run_verify_bias_consistency(tbls, h_tbl_256, h_tbl_1024);
+    run_verify_default_dispatch(tbls, h_tbl_256, h_tbl_1024);
+    run_verify_input_validation(tbls);
 }
 
 // ============================================================================
@@ -295,18 +936,18 @@ static double bench_hipblaslt_gemm(
 
     hipblasOperation_t opT = HIPBLAS_OP_T;
     hipblasOperation_t opN = HIPBLAS_OP_N;
-    hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT));
-    hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN));
-    if (d_scaleA) hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, &d_scaleA, sizeof(d_scaleA));
-    if (d_scaleB) hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER, &d_scaleB, sizeof(d_scaleB));
+    (void)hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT));
+    (void)hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN));
+    if (d_scaleA) (void)hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, &d_scaleA, sizeof(d_scaleA));
+    if (d_scaleB) (void)hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER, &d_scaleB, sizeof(d_scaleB));
 
-    hipblasLtMatrixLayoutCreate(&matA, a_type, K, N, K);
-    hipblasLtMatrixLayoutCreate(&matB, b_type, K, M, K);
-    hipblasLtMatrixLayoutCreate(&matC, c_type, N, M, N);
-    hipblasLtMatrixLayoutCreate(&matD, d_type, N, M, N);
+    (void)hipblasLtMatrixLayoutCreate(&matA, a_type, K, N, K);
+    (void)hipblasLtMatrixLayoutCreate(&matB, b_type, K, M, K);
+    (void)hipblasLtMatrixLayoutCreate(&matC, c_type, N, M, N);
+    (void)hipblasLtMatrixLayoutCreate(&matD, d_type, N, M, N);
 
-    hipblasLtMatmulPreferenceCreate(&pref);
-    hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &ws_bytes, sizeof(ws_bytes));
+    (void)hipblasLtMatmulPreferenceCreate(&pref);
+    (void)hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &ws_bytes, sizeof(ws_bytes));
 
     const int REQ = 8;
     hipblasLtMatmulHeuristicResult_t results[REQ];
@@ -328,25 +969,25 @@ static double bench_hipblaslt_gemm(
                                                   d_Y, matC, d_Y, matD, &results[k].algo, d_workspace, ws_bytes, 0);
             if (tst != HIPBLAS_STATUS_SUCCESS) continue;
             double us = time_fn_us([&]() {
-                hipblasLtMatmul(handle, desc, p_alpha, d_W, matA, d_X, matB, p_beta,
-                                d_Y, matC, d_Y, matD, &results[k].algo, d_workspace, ws_bytes, 0);
+                HBLT_CHECK(hipblasLtMatmul(handle, desc, p_alpha, d_W, matA, d_X, matB, p_beta,
+                                           d_Y, matC, d_Y, matD, &results[k].algo, d_workspace, ws_bytes, 0));
             }, 2, 6, d_flush, flush_bytes);
             if (us < best_probe) { best_probe = us; best_idx = k; }
         }
         if (best_idx >= 0) {
             best_us = time_fn_us([&]() {
-                hipblasLtMatmul(handle, desc, p_alpha, d_W, matA, d_X, matB, p_beta,
-                                d_Y, matC, d_Y, matD, &results[best_idx].algo, d_workspace, ws_bytes, 0);
+                HBLT_CHECK(hipblasLtMatmul(handle, desc, p_alpha, d_W, matA, d_X, matB, p_beta,
+                                           d_Y, matC, d_Y, matD, &results[best_idx].algo, d_workspace, ws_bytes, 0));
             }, 4, iters, d_flush, flush_bytes);
         }
     }
 
-    hipblasLtMatmulPreferenceDestroy(pref);
-    hipblasLtMatrixLayoutDestroy(matA);
-    hipblasLtMatrixLayoutDestroy(matB);
-    hipblasLtMatrixLayoutDestroy(matC);
-    hipblasLtMatrixLayoutDestroy(matD);
-    hipblasLtMatmulDescDestroy(desc);
+    (void)hipblasLtMatmulPreferenceDestroy(pref);
+    (void)hipblasLtMatrixLayoutDestroy(matA);
+    (void)hipblasLtMatrixLayoutDestroy(matB);
+    (void)hipblasLtMatrixLayoutDestroy(matC);
+    (void)hipblasLtMatrixLayoutDestroy(matD);
+    (void)hipblasLtMatmulDescDestroy(desc);
     return best_us;
 }
 
@@ -390,7 +1031,7 @@ int main(int argc, char **argv) {
 
     if (mode_arg == 0 || mode_arg == 1) {
         run_verify(&tbls);
-        if (mode_arg == 1) { s4x_v1p1_gfx1200_free_tables(&tbls); return 0; }
+        if (mode_arg == 1) { HIP_CHECK(s4x_v1p1_gfx1200_free_tables(&tbls)); return 0; }
     }
 
     // 32 MiB cache flush (clears L2 + L3 Infinity Cache!)
@@ -442,8 +1083,8 @@ int main(int argc, char **argv) {
 
     // Warm up GPU boost clocks (~400ms) so first benchmark shape runs at steady-state clock
     for (int w = 0; w < 80; ++w) {
-        s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
-                                  2048, 15360, 3840, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 6, 1, d_ws, 0);
+        HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
+                                            2048, 15360, 3840, S4X_V1P1_RATE_3P0, S4X_V1P1_ACT_TOK, 6, 1, d_ws, 0));
     }
     HIP_CHECK(hipDeviceSynchronize());
 
@@ -482,13 +1123,13 @@ int main(int argc, char **argv) {
                         std::vector<int> sks = (fm == 1) ? std::vector<int>{1, 2, 4, 6, 8} : std::vector<int>{1};
                         for (int sk : sks) {
                             double us_g = time_fn_us([&]() {
-                                s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
-                                                          M, ts.N, ts.K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0);
+                                HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
+                                                                    M, ts.N, ts.K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0));
                             }, 3, 12, d_flush, flush_bytes);
                             double us_e2e = time_fn_us([&]() {
-                                s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, ts.K, S4X_V1P1_ACT_TOK, 0);
-                                s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
-                                                          M, ts.N, ts.K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0);
+                                HIP_CHECK(s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, ts.K, S4X_V1P1_ACT_TOK, 0));
+                                HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
+                                                                    M, ts.N, ts.K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0));
                             }, 3, 12, d_flush, flush_bytes);
                             double tops = (2.0 * M * (double)ts.N * (double)ts.K) / (us_g * 1e6);
                             double bw = ((double)ts.N * ts.K * RATE_BPW[ri] / 8.0 + (double)M * ts.K + (double)M * ts.N * 2.0) / (us_g * 1e3);
@@ -572,28 +1213,28 @@ int main(int argc, char **argv) {
                     for (int sk : sks) {
                         if (fm == 1 && sk > K / 128) continue;
                         double us = time_fn_us([&]() {
-                            s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
-                                                      M, N, K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0);
+                            HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
+                                                                M, N, K, rate, S4X_V1P1_ACT_TOK, fm, sk, d_ws, 0));
                         }, 2, 8, d_flush, flush_bytes);
                         if (us < best_s4x) { best_s4x = us; bm = fm; bsk = sk; }
                     }
                 }
                 double us_gemm = time_fn_us([&]() {
-                    s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
-                                              M, N, K, rate, S4X_V1P1_ACT_TOK, bm, bsk, d_ws, 0);
+                    HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, nullptr, nullptr, d_Y16,
+                                                        M, N, K, rate, S4X_V1P1_ACT_TOK, bm, bsk, d_ws, 0));
                 }, 5, iters, d_flush, flush_bytes);
 
                 double us_e2e_tok = time_fn_us([&]() {
-                    s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, K, S4X_V1P1_ACT_TOK, 0);
-                    s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
-                                              M, N, K, rate, S4X_V1P1_ACT_TOK, bm, bsk, d_ws, 0);
+                    HIP_CHECK(s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, K, S4X_V1P1_ACT_TOK, 0));
+                    HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
+                                                        M, N, K, rate, S4X_V1P1_ACT_TOK, bm, bsk, d_ws, 0));
                 }, 4, iters, d_flush, flush_bytes);
 
                 int bm_b128 = (bm == 6) ? 4 : bm;
                 double us_e2e_b128 = time_fn_us([&]() {
-                    s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, K, S4X_V1P1_ACT_B128, 0);
-                    s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
-                                              M, N, K, rate, S4X_V1P1_ACT_B128, bm_b128, bsk, d_ws, 0);
+                    HIP_CHECK(s4x_v1p1_gfx1200_fused_rht128_quant_a8(d_X16, d_sign, d_A8, d_sact, M, K, S4X_V1P1_ACT_B128, 0));
+                    HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16(d_A8, d_sact, d_q, d_srow, &tbls, d_sign, nullptr, d_Y16,
+                                                        M, N, K, rate, S4X_V1P1_ACT_B128, bm_b128, bsk, d_ws, 0));
                 }, 3, iters, d_flush, flush_bytes);
 
                 int idx = si * n_Ms + mi;
@@ -655,6 +1296,6 @@ int main(int argc, char **argv) {
     }
 
     HBLT_CHECK(hipblasLtDestroy(hblt));
-    s4x_v1p1_gfx1200_free_tables(&tbls);
+    HIP_CHECK(s4x_v1p1_gfx1200_free_tables(&tbls));
     return 0;
 }

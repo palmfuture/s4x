@@ -138,3 +138,31 @@ Under full simultaneous dual-model load, Tuned v2 retains **`93.7%`** of Gemma-4
 - **KV Cache & Decoding Mode:** Both vLLM containers ran with **`FP8` KV cache** and **`speculative_config=None`** (pure autoregressive decode on Model B; single-pass classification on Model A).
 - **Warmup Distinction:** On Tuned v2, the initial Phase-2 `C=1` sweep (`26.29 tok/s`, `92.03 ms` TTFT) included initial Triton JIT compilation overhead. Post-warmup `C=1` throughput was independently measured across long-prompt decode (`41.54 / 41.43 tok/s`) and multilingual/code sanity prompts (`43.74 / 43.98 / 43.81 tok/s`, `51.64 / 51.07 / 69.42 ms` TTFT).
 - **VRAM Telemetry:** Memory usage was sampled directly from Linux kernel `sysfs` GPU VRAM counters (`17,095,983,104` bytes = `15.922 GiB` total) throughout idle, solo, and simultaneous dual-serving phases (`26–208` samples per phase).
+
+---
+
+## 7. MTP Speculative Decoding Dual-Serve & Draft Model A/B (`Gemma-4-12B + MTP K=2` + `9B 3.0 bpw`)
+
+Pairing `Gemma-4-12B (3.0 bpw)` with its native `4`-layer MTP assistant (`num_speculative_tokens = 2`, `FP8` KV cache, `--kv-cache-memory=966367641` = `24,390` tokens, full backbone + draft `PIECEWISE` HIPGraphs) alongside `Qwen3.5-9B Hybrid Classifier (3.0 bpw)` (`4.60 GiB` weights, `32K` max context) fits inside **`15.22 / 15.92 GiB (95.6%)`** with **`0.23 GiB` GTT** (zero spill).
+
+### 7.1 Draft Model A/B (`BF16` vs `S4X 4.0 bpw` Assistant, Solo `GMU = 0.55`, Identical Prompts)
+
+| MTP Assistant Variant | Loaded VRAM (Main + Draft) | Available KV (`GMU=0.55`) | Acceptance Rate (`K=2`) | `C=1` EN / TH / Code Decode (`tok/s`) |
+|---|---:|---:|---:|---|
+| No MTP (`Tuned v2`) | `5.34 GiB` | `~2.4 GiB` | — | `43.98 / 43.74 / 43.81` |
+| **`BF16` Assistant (`807 MB`)** | `6.12 GiB` (`+0.78 GiB`) | `1.41 GiB` (`38,282` tok) | **`70.6%`** (`2.41` tok/step) | **`67.37 / 71.51 / 81.99`** (`1.53x–1.87x`) |
+| `S4X 4.0 bpw` Assistant (`332 MB`) | **`5.66 GiB`** (`+0.32 GiB`) | **`1.67 GiB`** (`45,387` tok) | `70.1%` (`2.40` tok/step) | `45.79 / 48.27 / 53.30` |
+
+*Finding:* Quantizing the 4-layer `hidden=1024` draft model to `S4X 4.0 bpw` preserves acceptance rate (`70.1%` vs `70.6%`) and saves `0.46 GiB` VRAM, but small-shape `M=1` `hipBLASLt` BF16 runs faster for the `1024`-dim assistant. Pairing **`BF16` MTP** with **`9B 3.0 bpw`** achieves the highest end-to-end dual-serving speed.
+
+### 7.2 Full Co-Resident Dual-Serve Results (`15.22 / 15.92 GiB`, Zero GTT Spill)
+
+| Workload (`RX 9060 XT 16 GB`, Co-Resident) | Tuned v2 (No MTP) | **Tuned v3 (`BF16` MTP `K=2` + `9B 3.0 bpw`)** | Gain |
+|---|---:|---:|---:|
+| **Combined Peak VRAM (21B + MTP)** | `15.39 GiB (96.7%)` | **`15.22 GiB (95.6%)`** (`GTT 0.23 GiB`) | `-0.17 GiB` |
+| **Gemma-4-12B `C=1` EN / TH / Code** | `43.98 / 43.74 / 43.81 tok/s` | **`67.54 / 71.26 / 81.97 tok/s`** | **`1.54x – 1.87x`** |
+| **Gemma-4-12B `C=4` Solo Aggregate** | `88.22 tok/s` (`22.81`/user) | **`165.89 tok/s`** (`41.47`/user, TTFT `148 ms`) | **`1.88x`** |
+| **Gemma-4-12B `C=8` Solo Aggregate** | `173.87 tok/s` (`23.25`/user) | **`284.52 tok/s`** (`35.56`/user, TTFT `219 ms`) | **`1.64x`** |
+| **9B Classifier Solo 5Q (`C=1` / `C=4`)** | `317.5 ms` / `3.28 req/s` | **`142.8 ms` (`6.79 req/s`)** / **`7.03 req/s`** | **`2.22x` / `2.14x`** |
+| **Simultaneous Dual-Load (`C=4` Each)** | `82.70 tok/s` + `2.75 req/s` | **`120.25 tok/s`** (`30.1`/user) + `2.25 req/s` | **`1.45x` Chat** |
+

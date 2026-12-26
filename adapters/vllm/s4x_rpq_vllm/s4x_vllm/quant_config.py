@@ -67,7 +67,11 @@ def _install_vocab_embed_hook() -> None:
         if kwargs.get("quant_config", None) is None and len(args) < 5:
             try:
                 cur_cfg = get_current_vllm_config()
-                if cur_cfg is not None and isinstance(cur_cfg.quant_config, S4XRPQConfig):
+                if (
+                    cur_cfg is not None
+                    and isinstance(cur_cfg.quant_config, S4XRPQConfig)
+                    and getattr(cur_cfg.model_config, "quantization", None) == "s4x_rpq"
+                ):
                     kwargs["quant_config"] = cur_cfg.quant_config
                     if not kwargs.get("prefix"):
                         kwargs["prefix"] = "model.embed_tokens"
@@ -413,11 +417,37 @@ class S4XRPQConfig(QuantizationConfig):
                         return self.layers[cand].get("profile", self.default_profile)
         return self.default_profile
 
+    def _active_config_for_current_model(self) -> "S4XRPQConfig":
+        """Load per-model s4x_manifest.json when target and MTP draft models use different profiles."""
+        try:
+            cur_cfg = get_current_vllm_config()
+            if cur_cfg is not None and cur_cfg.model_config is not None:
+                mpath = getattr(cur_cfg.model_config, "model", None)
+                if isinstance(mpath, str) and os.path.isdir(mpath):
+                    man_file = os.path.join(mpath, "s4x_manifest.json")
+                    if os.path.isfile(man_file):
+                        cache = getattr(self, "_sub_cfg_cache", None)
+                        if cache is None:
+                            cache = {}
+                            self._sub_cfg_cache = cache
+                        if mpath not in cache:
+                            import json as _json
+
+                            with open(man_file, "r", encoding="utf-8") as _f:
+                                cache[mpath] = S4XRPQConfig.from_config(_json.load(_f))
+                        return cache[mpath]
+        except Exception:
+            pass
+        return self
+
     def get_quant_method(
         self,
         layer: nn.Module,
         prefix: str,
     ) -> QuantizeMethodBase | None:
+        active = self._active_config_for_current_model()
+        if active is not self:
+            return active.get_quant_method(layer, prefix)
         if isinstance(layer, (VocabParallelEmbedding, ParallelLMHead)):
             if self.ple_embed_dtype == "int8_per_row" and prefix not in self.ignored_layers:
                 return S4XRPQEmbeddingMethod(self)

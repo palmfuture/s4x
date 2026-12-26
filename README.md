@@ -79,8 +79,9 @@ Measured live with **`vLLM 0.35.0 ROCm`** + [`adapters/vllm/s4x_rpq_vllm/`](adap
 | **Gemma-4-12B `C=8` Solo Aggregate** | `57.3 tok/s` (`7.36`/user) | **`173.9 tok/s`** (`23.25`/user) | **`3.03x`** |
 | **9B Hybrid Classifier (`C=8` / 10-Cat `p50`)** | `2.08 req/s` / `1,174.6 ms` | **`3.33 req/s`** / **`792.2 ms`** (`0/37` flips) | **`1.60x`** / **`1.48x`** |
 | **Simultaneous Dual-Load (`C=4` Each)** | `30.6 tok/s` + `1.04 req/s` | **`82.7 tok/s` + `2.75 req/s`** | **`2.70x` / `2.64x`** |
+| **+ MTP `K=2` Co-Resident (`9B 3.0b` + `12B 3.0b`)** | `15.22 GiB` (`GTT 0.23 GiB`) | **`67.5–82.0 tok/s` (`C=1`) / `284.5 tok/s` (`C=8`) / `120.3 tok/s` Dual** | **`1.54x–1.88x` vs v2** |
 
-*(Full methodology, cold-vs-warm breakdown, and raw JSON: [`benchmarks/e2e_vllm_rx9060xt.md`](benchmarks/e2e_vllm_rx9060xt.md).)*
+*(Full methodology, MTP draft A/B, and raw JSON: [`benchmarks/e2e_vllm_rx9060xt.md`](benchmarks/e2e_vllm_rx9060xt.md).)*
 
 ---
 
@@ -110,7 +111,7 @@ Measured live with **`vLLM 0.35.0 ROCm`** + [`adapters/vllm/s4x_rpq_vllm/`](adap
 | **Decode `bs=8, T=2K / 32K`** | **`133.8 µs` (`2.48x`)** / **`1.95 ms` (`2.69x`)** | **`76.8 µs` (`3.59x`)** / **`1.11 ms` (`3.18x`, `261.6 GB/s`)** |
 | **Write (`seal_page64`, `1` page = 64 tok)** | **`24.89 µs`** (`0.39 µs/tok`) | **`6.85 µs`** (`0.11 µs/tok`) |
 
-*(Full 3K and 4K–16K quality, NIAH, and GPU latency tables: [`benchmarks/kv_cache_v1.md`](benchmarks/kv_cache_v1.md).)*
+*(Full 3K and 4K–16K quality, NIAH, and GPU latency tables: [`benchmarks/kv_cache_v1.md`](benchmarks/kv_cache_v1.md). For Pure C11 **`s4x_fused_moe_v1p1_sm86`** (`51.4–52.2 µs/layer` on `512E top-10`), **`s4x_kv_v1_dsa_sm86`** (`D=256` sparse MQA), and **`s4x_kv_tier_v1`** 3-Tier `O(1)` **`1M`-token NVMe offload** (`11.64 MiB` L1 VRAM, `0.00 MiB` L2 RAM, `98.8%` hidden Cold NVMe latency at `B=4`), see [`benchmarks/kv_tier_1m.md`](benchmarks/kv_tier_1m.md).)*
 
 ---
 
@@ -129,15 +130,20 @@ s4x/
 ├── kernels/
 │   ├── s4x_v1p1_common.h               # Shared weight C-ABI enums
 │   ├── s4x_kv_v1_common.h              # Shared KV C-ABI constants & pool descriptor
+│   ├── s4x_kv_tier_v1.h                # Unified Pure C11 3-Tier VRAM/RAM/NVMe KV header
 │   ├── cuda_sm86/
 │   │   ├── s4x_gemm_v1p1_sm86.{h,cu}   # Ampere sm_86 Weight GEMV/GEMM + Fused RHT-128
+│   │   ├── s4x_fused_moe_v1p1_sm86.{h,cu} # Ampere sm_86 Fused 512E MoE + Bridge (0B spill)
 │   │   ├── s4x_bench_v1p1_sm86.cu      # 800-case verifier & L2-flushed benchmark
 │   │   ├── s4x_kv_v1_sm86.{h,cu}       # Ampere sm_86 S4X-KV seal & Split-KV paged decode (+PTX)
+│   │   ├── s4x_kv_v1_dsa_sm86.{h,cu}   # Ampere sm_86 Sparse-Token/Page DSA S4X-KV (D=256)
+│   │   ├── s4x_kv_tier_v1_sm86.cu      # Ampere sm_86 3-Tier O_DIRECT NVMe 1M KV manager
 │   │   └── s4x_kv_bench_v1_sm86.cu     # KV verifier & RTX 3060 benchmark
 │   └── rocm_gfx1200/
 │       ├── s4x_gemm_v1p1_gfx1200.{h,hip} # RDNA 4 gfx1200 Wave32 WMMA INT8 Weight kernels
 │       ├── s4x_bench_v1p1_gfx1200.hip  # 800-case verifier & hipBLASLt benchmark
 │       ├── s4x_kv_v1_gfx1200.{h,hip}   # RDNA 4 gfx1200 Wave32 S4X-KV seal & Split-KV decode
+│       ├── s4x_kv_tier_v1_gfx1200.hip  # RDNA 4 gfx1200 3-Tier O_DIRECT NVMe 1M KV manager
 │       └── s4x_kv_bench_v1_gfx1200.hip # KV verifier & RX 9060 XT benchmark
 ├── quantizer/
 │   ├── s4x_trellis_encoder.py          # Standalone S4X-RPQ v1.1 Viterbi encoder (CUDA/C99/Python)
@@ -151,8 +157,9 @@ s4x/
 ├── benchmarks/
 │   ├── rtx3060_120w_sm86.md            # Full RTX 3060 120 W weight & Gemma-4 quality report
 │   ├── rx9060xt_gfx1200.md             # Full AMD RX 9060 XT RDNA 4 weight benchmark report
-│   ├── e2e_vllm_rx9060xt.md            # Live E2E vLLM 21B dual-serving report on RX 9060 XT 16 GB
+│   ├── e2e_vllm_rx9060xt.md            # Live E2E vLLM 21B (+MTP) dual-serving report on RX 9060 XT 16 GB
 │   ├── kv_cache_v1.md                  # Full S4X-KV v1 quality & CUDA/ROCm speed report
+│   ├── kv_tier_1m.md                   # Fused MoE, Sparse DSA KV & 3-Tier 1M NVMe offload report
 │   └── data/                           # Raw JSON measurements, PTX/ISA audits & logs
 ├── Makefile
 ├── LICENSE                             # Apache License 2.0
@@ -193,8 +200,9 @@ Builds `libs4x_gemm_v1p1_gfx1200.so` / `libs4x_kv_v1_gfx1200.so` via `hipcc --of
 - [x] AMD RDNA 4 (`gfx1200`) `0`-spill Wave32 `WMMA INT8` HIP kernels (`kernels/rocm_gfx1200/`)
 - [x] `S4X-KV v1` (`4.41 bpw`) KV cache spec, CUDA `sm_86` + ROCm `gfx1200` kernels, `vLLM V1` & `TensorFold` adapters
 - [x] Standalone `v1.1` Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
-- [x] `S4X-RPQ` `vLLM` ROCm `gfx1200` weight plugin (`adapters/vllm/s4x_rpq_vllm/`, verified `21B` dual-serving on `16 GB` RX 9060 XT)
-- [ ] `S4X-RPQ` `vLLM` CUDA `sm_86` plugin parity, `RHT-64` kernel fallback, E2E Weight+KV hybrid shim, and MoE fused kernel (`s4x_fused_moe_sm86`)
+- [x] `S4X-RPQ` `vLLM` ROCm `gfx1200` weight plugin (`adapters/vllm/s4x_rpq_vllm/`, verified `21B + MTP` dual-serving on `16 GB` RX 9060 XT)
+- [x] Pure C11 `s4x_fused_moe_v1p1_sm86`, `s4x_kv_v1_dsa_sm86`, and `s4x_kv_tier_v1` 3-Tier `1M`-token offload (`CUDA sm_86` + `ROCm gfx1200`)
+- [ ] `S4X-RPQ` `vLLM` CUDA `sm_86` plugin parity, `RHT-64` kernel fallback, and E2E Weight+KV hybrid runtime integration
 
 ---
 

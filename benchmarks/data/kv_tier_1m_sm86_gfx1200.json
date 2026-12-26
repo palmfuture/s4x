@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-12-26",
+  "s4x_fused_moe_v1p1_sm86": {
+    "gpu": "NVIDIA GeForce RTX 3060 (sm_86, 28 SMs, 120 W)",
+    "tests_passed": 155,
+    "tests_total": 155,
+    "kernels_compiled": 46,
+    "max_spill_bytes": 0,
+    "cuda_graph_bit_diffs": 0,
+    "shape": {"E": 512, "top_k": 10, "N1": 1024, "K1": 768, "N2": 768},
+    "benchmarks": [
+      {"rate": "2.5b", "M": 1, "unique_experts": 10, "lat_us": 51.36, "eff_bw_gbs": 97.1, "mbu_pct": 27.0, "eff_tops": 0.61},
+      {"rate": "2.5b", "M": 4, "unique_experts": 39, "lat_us": 143.72, "eff_bw_gbs": 135.3, "mbu_pct": 37.6, "eff_tops": 0.88},
+      {"rate": "2.5b", "M": 16, "unique_experts": 138, "lat_us": 507.41, "eff_bw_gbs": 135.6, "mbu_pct": 37.7, "eff_tops": 0.99},
+      {"rate": "3.0b", "M": 1, "unique_experts": 10, "lat_us": 52.20, "eff_bw_gbs": 114.4, "mbu_pct": 31.8, "eff_tops": 0.60},
+      {"rate": "3.0b", "M": 4, "unique_experts": 39, "lat_us": 146.57, "eff_bw_gbs": 158.8, "mbu_pct": 44.1, "eff_tops": 0.86},
+      {"rate": "3.0b", "M": 16, "unique_experts": 138, "lat_us": 538.11, "eff_bw_gbs": 153.1, "mbu_pct": 42.5, "eff_tops": 0.94}
+    ]
+  },
+  "s4x_kv_v1_dsa_sm86": {
+    "gpu": "NVIDIA GeForce RTX 3060 (sm_86, 28 SMs)",
+    "tests_passed": 48,
+    "tests_total": 48,
+    "kernels_compiled": 27,
+    "max_spill_bytes": 0,
+    "cuda_graph_bit_diffs": 0,
+    "bytes_per_token_per_layer_d256_hkv1": {"bf16": 1024, "int8": 516, "s4x_kv_v1": 276},
+    "benchmarks_d256_hkv1_hq4_bf16": [
+      {"workload": "page_sparse_32p", "batch": 1, "s4x_us": 94.77, "bf16_us": 57.76, "int8_us": 57.16},
+      {"workload": "page_sparse_32p", "batch": 8, "s4x_us": 263.35, "bf16_us": 232.63, "int8_us": 260.26},
+      {"workload": "dense_32k_512p", "batch": 8, "s4x_us": 1031.44, "bf16_us": 2537.92, "int8_us": 3141.64},
+      {"workload": "dense_128k_2048p", "batch": 4, "s4x_us": 1891.04, "bf16_us": 5892.58, "int8_us": 4740.15}
+    ]
+  },
+  "s4x_kv_tier_v1_1m": {
+    "cuda_sm86": {
+      "gpu": "NVIDIA GeForce RTX 3060 (sm_86)",
+      "nvme": "WD Blue SN570 1TB",
+      "max_spill_bytes": 0,
+      "suite1_bit_exact_passed": "5/5",
+      "stream_1m": {
+        "tokens": 1048576,
+        "layers": 9,
+        "pages": 147456,
+        "l1_vram_mib": 11.64,
+        "l2_pinned_mib": 0.0,
+        "vmrss_start_mib": 130.86,
+        "vmrss_end_mib": 130.92,
+        "l3_nvme_gib": 2.812,
+        "sustained_tok_s": 338480,
+        "sustained_write_mbs": 929.7,
+        "cold_retrieval_10depth_bit_exact": "10/10"
+      },
+      "overlap_8blocks_3moe_1dsa": [
+        {"batch": 1, "l1_us": 514.0, "async_l2_us": 515.6, "async_l3_us": 1065.7, "sync_l3_us": 2798.1, "parity_bit_diffs": 0},
+        {"batch": 4, "l1_us": 1452.5, "async_l2_us": 1462.0, "async_l3_us": 1473.0, "sync_l3_us": 3153.6, "parity_bit_diffs": 0},
+        {"batch": 8, "l1_us": 2157.4, "async_l2_us": 2180.9, "async_l3_us": 2473.1, "sync_l3_us": 3940.5, "parity_bit_diffs": 0}
+      ]
+    },
+    "rocm_gfx1200": {
+      "gpu": "AMD Radeon RX 9060 XT (gfx1200, RDNA 4)",
+      "max_spill_bytes": 0,
+      "occupancy_waves_per_simd": 16,
+      "suite1_bit_exact_passed": "5/5",
+      "stream_1m": {
+        "tokens": 1048576,
+        "layers": 9,
+        "pages": 147456,
+        "l1_vram_mib": 11.64,
+        "l2_pinned_mib": 0.0,
+        "vmrss_start_mib": 284.40,
+        "vmrss_end_mib": 284.40,
+        "l3_nvme_gib": 2.812,
+        "sustained_tok_s": 553720,
+        "sustained_write_mbs": 1520.8,
+        "cold_retrieval_10depth_bit_exact": "10/10"
+      },
+      "pingpong_prefetch_32p": [
+        {"batch": 1, "l1_decode_us": 57.1, "l2_pingpong_us": 220.5, "l3_pingpong_us": 494.1, "l3_mbs": 1264.9},
+        {"batch": 4, "l1_decode_us": 65.0, "l2_pingpong_us": 390.6, "l3_pingpong_us": 1231.6, "l3_mbs": 2029.9},
+        {"batch": 8, "l1_decode_us": 90.2, "l2_pingpong_us": 610.5, "l3_pingpong_us": 2176.0, "l3_mbs": 2297.8}
+      ]
+    }
+  }
+}

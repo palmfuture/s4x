@@ -56,7 +56,7 @@ static const double RATE_BPW[4]  = {2.5, 3.0, 3.5, 4.0};
 // ============================================================================
 // 1. Strict Bit-Exactness Verification (0 INT32 mismatch + Fused RHT-128 Epilogue)
 // ============================================================================
-static void run_verify(const s4x_v1p1_tables_t *tbls) {
+static void run_verify(const s4x_v1p1_gfx1200_tables_t *tbls) {
     printf("=== Gate 2R.1: Bit-Exactness Verification (HIP gfx1200 v1.1 vs C99 Reference) ===\n");
     int8_t h_tbl_256[256], h_tbl_1024[1024];
     s4x_v1p1_init_s8_table_256(h_tbl_256);
@@ -385,12 +385,12 @@ int main(int argc, char **argv) {
            dev, prop.name, prop.gcnArchName, prop.multiProcessorCount,
            prop.l2CacheSize / (1024.0 * 1024.0), prop.sharedMemPerBlock / 1024, prop.warpSize);
 
-    s4x_v1p1_tables_t tbls = {};
-    HIP_CHECK(s4x_v1p1_init_tables(&tbls));
+    s4x_v1p1_gfx1200_tables_t tbls = {};
+    HIP_CHECK(s4x_v1p1_gfx1200_init_tables(&tbls));
 
     if (mode_arg == 0 || mode_arg == 1) {
         run_verify(&tbls);
-        if (mode_arg == 1) { s4x_v1p1_free_tables(&tbls); return 0; }
+        if (mode_arg == 1) { s4x_v1p1_gfx1200_free_tables(&tbls); return 0; }
     }
 
     // 32 MiB cache flush (clears L2 + L3 Infinity Cache!)
@@ -655,6 +655,6 @@ int main(int argc, char **argv) {
     }
 
     HBLT_CHECK(hipblasLtDestroy(hblt));
-    s4x_v1p1_free_tables(&tbls);
+    s4x_v1p1_gfx1200_free_tables(&tbls);
     return 0;
 }

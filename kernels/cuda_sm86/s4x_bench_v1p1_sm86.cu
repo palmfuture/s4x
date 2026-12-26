@@ -57,7 +57,7 @@ static const double RATE_BPW[4]  = {2.5, 3.0, 3.5, 4.0};
 // ============================================================================
 // 1. Strict Bit-Exactness Verification (0 INT32 mismatch + Fused RHT-128 Epilogue)
 // ============================================================================
-static void run_verify(const s4x_v1p1_tables_t *tbls) {
+static void run_verify(const s4x_v1p1_sm86_tables_t *tbls) {
     printf("=== Gate 2b.1: Bit-Exactness Verification (CUDA sm_86 v1.1 vs C99 Reference) ===\n");
     int8_t h_tbl_256[256], h_tbl_1024[1024];
     s4x_v1p1_init_s8_table_256(h_tbl_256);
@@ -316,12 +316,12 @@ int main(int argc, char **argv) {
            dev, prop.name, prop.major, prop.minor, prop.multiProcessorCount,
            prop.l2CacheSize / (1024.0 * 1024.0), prop.sharedMemPerMultiprocessor / 1024);
 
-    s4x_v1p1_tables_t tbls = {};
-    CUDA_CHECK(s4x_v1p1_init_tables(&tbls));
+    s4x_v1p1_sm86_tables_t tbls = {};
+    CUDA_CHECK(s4x_v1p1_sm86_init_tables(&tbls));
 
     if (mode_arg == 0 || mode_arg == 1) {
         run_verify(&tbls);
-        if (mode_arg == 1) { s4x_v1p1_free_tables(&tbls); return 0; }
+        if (mode_arg == 1) { s4x_v1p1_sm86_free_tables(&tbls); return 0; }
     }
 
     size_t l2_bytes = 16 * 1024 * 1024;
@@ -533,6 +533,6 @@ int main(int argc, char **argv) {
     }
 
     CUBLAS_CHECK(cublasDestroy(cublas));
-    s4x_v1p1_free_tables(&tbls);
+    s4x_v1p1_sm86_free_tables(&tbls);
     return 0;
 }

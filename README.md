@@ -11,7 +11,7 @@
 - **Zero SFU Instructions:** Both the Viterbi quantizer and GPU inference decoder use `0` Special Function Unit ops (`logf`, `expf`, `sqrtf`, `fdiv`). All Gaussian quantile mappings use compact precomputed symmetric `int8` tables (`256 B` for `2.5–3.5 bpw`, `1,024 B` for `4.0 bpw`).
 - **4D Tail-Biting Vector Trellis (`V = 4`, `L = 14`, `0`-bit tail overhead):** Each 1,024-weight (`16 × 64`) strip supports `O(1)` parallel warp decoding via a single-multiply SHA-256 fractional sqrt-prime mixer (`H1`) and coalesced `uint4` loads.
 - **Two-Sided Orthogonal Rotation (`RHT-128`) with Fused Epilogue:** Input rotation + dynamic `INT8` quantization (`a8_tok` / `a8_b128`) and in-register output unrotation cut end-to-end rotation overhead to **`+1.3% – 5.7%`** on large GEMMs.
-- **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), Blackwell (`sm_121`), and AMD RDNA 4 (`gfx1200`) from the same quantized weights.
+- **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), AMD RDNA 4 (`gfx1200`), and NVIDIA Blackwell (`sm_121`, planned) from the same quantized weights.
 - **Standalone C-ABI Kernel Library:** `libs4x_gemm_v1p1_sm86.so` has zero framework dependencies and wraps cleanly into `vLLM`, `SGLang`, `1CatRT`, or custom C++/Rust runtimes.
 
 ---
@@ -56,7 +56,7 @@ Measured on real **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, Wave32 `WMMA INT8`)**
 | **`3.5 bpw`** (`rpq_3p5`) | `119.1 µs` (`137.3 µs`) | `217.0 GB/s (67.8%)` | **`2.99x`** / **`3.95x`** | **`94.14 TOPS`** | **`1.22x`** |
 | **`4.0 bpw`** (`rpq_4p0`) | `168.6 µs` (`179.6 µs`) | `175.1 GB/s (54.7%)` | **`2.11x`** / **`2.79x`** | **`89.43 TOPS`** | **`1.16x`** |
 
-*(On `9B_mlp_up 12288×4096`, `3.5 bpw` Decode reaches **`84.5 µs` / `260.9 GB/s` (`81.5% MBU`)**, and `3.0 bpw` reaches **`82.3 µs` / `229.8 GB/s` (`71.8% MBU`)**.)*
+*(Best-of-dispatch sweep across modes & split-K; default auto-dispatch is tuned to match these winners. On `Clef_mlp_up_12288x4096`, `3.5 bpw` Decode reaches **`84.5 µs` / `260.9 GB/s` (`81.5% MBU`)**, and `3.0 bpw` reaches **`82.3 µs` / `229.8 GB/s` (`71.8% MBU`)**.)*
 
 ---
 
@@ -80,6 +80,7 @@ s4x/
 │   ├── s4x_ref_decoder_v1p1.c       # C99 reference decoder + self-test
 │   └── s4x_ref_decoder_v1p1.py      # Zero-dependency Python reference verifier
 ├── kernels/
+│   ├── s4x_v1p1_common.h               # Shared backend-neutral C-ABI enums
 │   ├── cuda_sm86/
 │   │   ├── s4x_gemm_v1p1_sm86.h        # Standalone C-ABI header (Ampere)
 │   │   ├── s4x_gemm_v1p1_sm86.cu       # Ampere sm_86 Decode/Prefill + Fused RHT-128 kernels

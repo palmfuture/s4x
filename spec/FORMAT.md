@@ -97,7 +97,7 @@ Real dequantized weight in rotated space: `W_rot[n, k] = (float)q * s_row_eff[n]
 
 ## 4. Two-Sided Orthogonal Rotation (`RHT-128`) & Fused Epilogue
 
-Every linear layer computes `Y = X W^T + b` using block-128 Signed Randomized Hadamard Transforms (`U = diag(sigma_U) H_128`, `V = diag(sigma_V) H_128`, fallback `64` if `dim % 128 != 0`):
+Every linear layer computes `Y = X W^T + b` using block-128 Signed Randomized Hadamard Transforms (`U = diag(sigma_U) H_128`, `V = diag(sigma_V) H_128`; block-64 fallback for `dim % 128 != 0` is reserved in the spec and planned in GPU kernels, which currently enforce `K % 128 == 0` / `N % 128 == 0` when RHT-128 is enabled):
 1. Input transform: `X_rot = X U` fused with dynamic `INT8` quantization (`a8_tok` default, or `a8_b128`).
 2. GEMM: `Acc_s32 = A_q @ Q_s8^T` via `m16n8k32.s8.s8` / `WMMA INT8` (Prefill) or `__dp4a` / `sdot4` (Decode).
 3. Fused Output Unrotation Epilogue: Prefill (`BN = 128`) and Decode (`split_k > 1` reduction epilogue) execute in-register `warp_fwht128_inreg` + `sigma_V` + `bias` directly before storing `Y` (`FP16`), avoiding intermediate `Y_rot` DRAM round-trips.

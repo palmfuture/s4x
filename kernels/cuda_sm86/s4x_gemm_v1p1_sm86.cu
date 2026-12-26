@@ -385,7 +385,6 @@ s4x_v1p1_decode_gemv_kernel(
     const float *__restrict__ s_act,
     const uint8_t *__restrict__ q_data,
     const float *__restrict__ s_row_eff,
-    const uint16_t *__restrict__ /*unused_pair_tbl*/,
     const int8_t *__restrict__ g_tbl,
     void *__restrict__ out_ptr,
     float *__restrict__ ws_f32,
@@ -979,6 +978,8 @@ s4x_v1p1_prefill_turbo_kernel(
             int n0 = cta_n + warp_n * WN + ni * 8 + t_in * 2;
             float sr0 = (n0 < N) ? __ldg(s_row_eff + n0) : 0.0f;
             float sr1 = (n0 + 1 < N) ? __ldg(s_row_eff + n0 + 1) : 0.0f;
+            float b0 = (bias != nullptr && n0 < N) ? __half2float(__ldg(bias + n0)) : 0.0f;
+            float b1 = (bias != nullptr && n0 + 1 < N) ? __half2float(__ldg(bias + n0 + 1)) : 0.0f;
             #pragma unroll
             for (int mi = 0; mi < M_TILES; ++mi) {
                 int m0 = cta_m + warp_m * WM + mi * 16 + g_id;
@@ -988,20 +989,20 @@ s4x_v1p1_prefill_turbo_kernel(
                     float sa1 = (m1 < M) ? __ldg(s_act + m1) : 0.0f;
                     if (m0 < M && n0 + 1 < N) {
                         *reinterpret_cast<half2 *>(&Y_f16[(size_t)m0 * N + n0]) =
-                            __floats2half2_rn((float)acc[mi][ni][0] * sa0 * sr0, (float)acc[mi][ni][1] * sa0 * sr1);
+                            __floats2half2_rn((float)acc[mi][ni][0] * sa0 * sr0 + b0, (float)acc[mi][ni][1] * sa0 * sr1 + b1);
                     }
                     if (m1 < M && n0 + 1 < N) {
                         *reinterpret_cast<half2 *>(&Y_f16[(size_t)m1 * N + n0]) =
-                            __floats2half2_rn((float)acc[mi][ni][2] * sa1 * sr0, (float)acc[mi][ni][3] * sa1 * sr1);
+                            __floats2half2_rn((float)acc[mi][ni][2] * sa1 * sr0 + b0, (float)acc[mi][ni][3] * sa1 * sr1 + b1);
                     }
                 } else {
                     if (m0 < M && n0 + 1 < N) {
                         *reinterpret_cast<half2 *>(&Y_f16[(size_t)m0 * N + n0]) =
-                            __floats2half2_rn(facc[mi][ni][0] * sr0, facc[mi][ni][1] * sr1);
+                            __floats2half2_rn(facc[mi][ni][0] * sr0 + b0, facc[mi][ni][1] * sr1 + b1);
                     }
                     if (m1 < M && n0 + 1 < N) {
                         *reinterpret_cast<half2 *>(&Y_f16[(size_t)m1 * N + n0]) =
-                            __floats2half2_rn(facc[mi][ni][2] * sr0, facc[mi][ni][3] * sr1);
+                            __floats2half2_rn(facc[mi][ni][2] * sr0 + b0, facc[mi][ni][3] * sr1 + b1);
                     }
                 }
             }
@@ -1179,37 +1180,28 @@ s4x_v1p1_rht128_unrot_f16_kernel(
 // 7. Host Table Management & Dispatchers
 // ============================================================================
 
-extern "C" cudaError_t s4x_v1p1_init_tables(s4x_v1p1_tables_t *tbls) {
+extern "C" cudaError_t s4x_v1p1_sm86_init_tables(s4x_v1p1_sm86_tables_t *tbls) {
+    if (!tbls) return cudaErrorInvalidValue;
     int8_t h_tbl_256[256], h_tbl_1024[1024];
     s4x_v1p1_init_s8_table_256(h_tbl_256);
     s4x_v1p1_init_s8_table_1024(h_tbl_1024);
-    uint16_t *h_pair_f2 = (uint16_t *)malloc(65536 * sizeof(uint16_t));
-    uint16_t *h_pair_f3 = (uint16_t *)malloc(65536 * sizeof(uint16_t));
-    s4x_v1p1_init_pair256_table(h_tbl_256, 2u, h_pair_f2);
-    s4x_v1p1_init_pair256_table(h_tbl_256, 3u, h_pair_f3);
 
+    tbls->d_tbl_256 = nullptr;
+    tbls->d_tbl_1024 = nullptr;
     cudaError_t err;
     err = cudaMalloc(&tbls->d_tbl_256, 256); if (err != cudaSuccess) return err;
-    err = cudaMalloc(&tbls->d_tbl_1024, 1024); if (err != cudaSuccess) return err;
-    err = cudaMalloc(&tbls->d_pair_f2, 65536 * sizeof(uint16_t)); if (err != cudaSuccess) return err;
-    err = cudaMalloc(&tbls->d_pair_f3, 65536 * sizeof(uint16_t)); if (err != cudaSuccess) return err;
-
-    cudaMemcpy(tbls->d_tbl_256, h_tbl_256, 256, cudaMemcpyHostToDevice);
-    cudaMemcpy(tbls->d_tbl_1024, h_tbl_1024, 1024, cudaMemcpyHostToDevice);
-    cudaMemcpy(tbls->d_pair_f2, h_pair_f2, 65536 * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    cudaMemcpy(tbls->d_pair_f3, h_pair_f3, 65536 * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    free(h_pair_f2);
-    free(h_pair_f3);
+    err = cudaMalloc(&tbls->d_tbl_1024, 1024);
+    if (err != cudaSuccess) { cudaFree(tbls->d_tbl_256); tbls->d_tbl_256 = nullptr; return err; }
+    err = cudaMemcpy(tbls->d_tbl_256, h_tbl_256, 256, cudaMemcpyHostToDevice); if (err != cudaSuccess) return err;
+    err = cudaMemcpy(tbls->d_tbl_1024, h_tbl_1024, 1024, cudaMemcpyHostToDevice); if (err != cudaSuccess) return err;
     return cudaGetLastError();
 }
 
-extern "C" cudaError_t s4x_v1p1_free_tables(s4x_v1p1_tables_t *tbls) {
+extern "C" cudaError_t s4x_v1p1_sm86_free_tables(s4x_v1p1_sm86_tables_t *tbls) {
+    if (!tbls) return cudaSuccess;
     if (tbls->d_tbl_256) cudaFree(tbls->d_tbl_256);
     if (tbls->d_tbl_1024) cudaFree(tbls->d_tbl_1024);
-    if (tbls->d_pair_f2) cudaFree(tbls->d_pair_f2);
-    if (tbls->d_pair_f3) cudaFree(tbls->d_pair_f3);
     tbls->d_tbl_256 = nullptr; tbls->d_tbl_1024 = nullptr;
-    tbls->d_pair_f2 = nullptr; tbls->d_pair_f3 = nullptr;
     return cudaSuccess;
 }
 
@@ -1234,15 +1226,26 @@ static inline void launch_prefill_cfg(
 template <int K_C, int F_BITS, int N_BINS, int ACT_MODE, bool OUT_S32>
 static cudaError_t dispatch_v1p1_impl(
     const int8_t *d_A, const float *d_s_act, const uint8_t *d_q_data,
-    const float *d_s_row_eff, const s4x_v1p1_tables_t *tbls,
+    const float *d_s_row_eff, const s4x_v1p1_sm86_tables_t *tbls,
     const int8_t *d_sign_v128, const half *d_bias,
     void *d_out, float *d_ws,
     int M, int N, int K, int force_mode, int split_k, cudaStream_t stream
 ) {
-    const uint16_t *d_pair = (F_BITS == 2) ? tbls->d_pair_f2 : tbls->d_pair_f3;
-    const int8_t *d_tbl_prefill = (N_BINS == 256) ? tbls->d_tbl_256 : tbls->d_tbl_1024;
-    const int8_t *d_tbl1024 = tbls->d_tbl_1024;
+    if (!d_A || !d_q_data || !tbls || !d_out) return cudaErrorInvalidValue;
+    if (M <= 0 || N <= 0 || K <= 0 || (N & 15) != 0 || (K & 63) != 0) return cudaErrorInvalidValue;
+    if constexpr (!OUT_S32) {
+        if (!d_s_act || !d_s_row_eff) return cudaErrorInvalidValue;
+        if constexpr (ACT_MODE == 1) {
+            if ((K & 127) != 0) return cudaErrorInvalidValue;
+        }
+    }
+    if (force_mode < 0 || force_mode > 6) return cudaErrorInvalidValue;
+    if (force_mode == 1 && M > 8) return cudaErrorInvalidValue;
+
+    const int8_t *d_tbl = (N_BINS == 256) ? tbls->d_tbl_256 : tbls->d_tbl_1024;
+    if (!d_tbl) return cudaErrorInvalidValue;
     const bool want_rht_out = (!OUT_S32 && d_sign_v128 != nullptr);
+    if (want_rht_out && (N & 127) != 0) return cudaErrorInvalidValue;
 
     int mode = force_mode;
     if (mode == 0) {
@@ -1258,28 +1261,34 @@ static cudaError_t dispatch_v1p1_impl(
     }
 
     if (mode == 1) {
+        int max_sk = K / 128;
+        if (max_sk < 1) max_sk = 1;
         int sk = split_k;
         if (sk <= 0) {
-            int max_sk = K / 128;
-            sk = (max_sk >= 8) ? 8 : max(1, max_sk);
+            sk = (max_sk >= 8) ? 8 : max_sk;
+            if constexpr (!OUT_S32) {
+                if (d_ws == nullptr) sk = 1;
+            }
+        } else if (sk > max_sk) {
+            sk = max_sk;
         }
         bool use_ws = (!OUT_S32) && (sk > 1 || want_rht_out || d_bias != nullptr);
+        if (use_ws && d_ws == nullptr) return cudaErrorInvalidValue;
         if constexpr (OUT_S32) {
             if (sk > 1) cudaMemsetAsync(d_out, 0, (size_t)M * N * sizeof(int32_t), stream);
         }
         dim3 grid((N + 31) / 32, sk);
         dim3 block(64);
         float *ws_arg = use_ws ? d_ws : nullptr;
-        const int8_t *d_tbl_dec = (N_BINS == 256) ? tbls->d_tbl_256 : tbls->d_tbl_1024;
         if (M <= 1) {
             s4x_v1p1_decode_gemv_kernel<K_C, F_BITS, N_BINS, 1, ACT_MODE, OUT_S32><<<grid, block, 0, stream>>>(
-                d_A, d_s_act, d_q_data, d_s_row_eff, d_pair, d_tbl_dec, d_out, ws_arg, M, N, K, sk);
+                d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_out, ws_arg, M, N, K, sk);
         } else if (M <= 4) {
             s4x_v1p1_decode_gemv_kernel<K_C, F_BITS, N_BINS, 4, ACT_MODE, OUT_S32><<<grid, block, 0, stream>>>(
-                d_A, d_s_act, d_q_data, d_s_row_eff, d_pair, d_tbl_dec, d_out, ws_arg, M, N, K, sk);
+                d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_out, ws_arg, M, N, K, sk);
         } else {
             s4x_v1p1_decode_gemv_kernel<K_C, F_BITS, N_BINS, 8, ACT_MODE, OUT_S32><<<grid, block, 0, stream>>>(
-                d_A, d_s_act, d_q_data, d_s_row_eff, d_pair, d_tbl_dec, d_out, ws_arg, M, N, K, sk);
+                d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_out, ws_arg, M, N, K, sk);
         }
         if constexpr (!OUT_S32) {
             if (use_ws) {
@@ -1297,13 +1306,15 @@ static cudaError_t dispatch_v1p1_impl(
         return cudaGetLastError();
     }
 
+    const half *direct_bias = (!OUT_S32 && !want_rht_out) ? d_bias : nullptr;
+
     // Mode 2: 64x64, 8W, COOP_2W, 2 CTAs/SM
     if (mode == 2) {
         dim3 grid((N + 63) / 64, (M + 63) / 64);
         size_t sb = (size_t)2 * 64 * 64 + 2 * 64 * 64 + N_BINS;
         launch_prefill_cfg(
             s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 64, 64, 32, 16, 8, 2, true, ACT_MODE, OUT_S32, false>,
-            sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, nullptr, nullptr, d_out, M, N, K
+            sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K
         );
         if constexpr (!OUT_S32) {
             if (want_rht_out) {
@@ -1321,14 +1332,14 @@ static cudaError_t dispatch_v1p1_impl(
             if (want_rht_out) {
                 launch_prefill_cfg(
                     s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, 2, false, ACT_MODE, false, true>,
-                    sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, d_sign_v128, d_bias, d_out, M, N, K
+                    sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K
                 );
                 return cudaGetLastError();
             }
         }
         launch_prefill_cfg(
             s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, 2, false, ACT_MODE, OUT_S32, false>,
-            sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, nullptr, nullptr, d_out, M, N, K
+            sb, 2, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K
         );
         return cudaGetLastError();
     }
@@ -1342,26 +1353,26 @@ static cudaError_t dispatch_v1p1_impl(
             if (want_rht_out) {
                 launch_prefill_cfg(
                     s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 128, 128, 64, 32, 8, MC4, false, ACT_MODE, false, true>,
-                    sb, MC4, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, d_sign_v128, d_bias, d_out, M, N, K
+                    sb, MC4, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K
                 );
                 return cudaGetLastError();
             }
         }
         launch_prefill_cfg(
             s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 128, 128, 64, 32, 8, MC4, false, ACT_MODE, OUT_S32, false>,
-            sb, MC4, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, nullptr, nullptr, d_out, M, N, K
+            sb, MC4, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K
         );
         return cudaGetLastError();
     }
 
-    // Mode 5: 256x64, 8W, COOP_2W, 2 CTAs/SM (a8_tok/s32) or 1 CTA/SM (a8_b128) -> 60+ TOPS!
+    // Mode 5: 256x64, 8W, COOP_2W, 2 CTAs/SM (a8_tok/s32) or 1 CTA/SM (a8_b128)
     if (mode == 5) {
         dim3 grid((N + 63) / 64, (M + 255) / 256);
         size_t sb = (size_t)2 * 256 * 64 + 2 * 64 * 64 + N_BINS;
         constexpr int MC5 = (ACT_MODE == 1 && !OUT_S32) ? 1 : 2;
         launch_prefill_cfg(
             s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 256, 64, 64, 32, 8, MC5, true, ACT_MODE, OUT_S32, false>,
-            sb, MC5, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, nullptr, nullptr, d_out, M, N, K
+            sb, MC5, grid, 256, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K
         );
         if constexpr (!OUT_S32) {
             if (want_rht_out) {
@@ -1371,24 +1382,26 @@ static cudaError_t dispatch_v1p1_impl(
         return cudaGetLastError();
     }
 
-    // Mode 6 (Flagship): 256x128, 16W (512 threads), COOP_2W, Fused RHT-128 Epilogue -> 61.6+ TOPS!
-    if constexpr (ACT_MODE == 0 || OUT_S32) {
-        dim3 grid((N + 127) / 128, (M + 255) / 256);
-        size_t sb = (size_t)2 * 256 * 64 + 2 * 128 * 64 + N_BINS;
-        if constexpr (!OUT_S32) {
-            if (want_rht_out) {
-                launch_prefill_cfg(
-                    s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, 1, true, 0, false, true>,
-                    sb, 1, grid, 512, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, d_sign_v128, d_bias, d_out, M, N, K
-                );
-                return cudaGetLastError();
+    // Mode 6: 256x128, 16W (512 threads), COOP_2W, Fused RHT-128 Epilogue
+    if (mode == 6) {
+        if constexpr (ACT_MODE == 0 || OUT_S32) {
+            dim3 grid((N + 127) / 128, (M + 255) / 256);
+            size_t sb = (size_t)2 * 256 * 64 + 2 * 128 * 64 + N_BINS;
+            if constexpr (!OUT_S32) {
+                if (want_rht_out) {
+                    launch_prefill_cfg(
+                        s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, 1, true, 0, false, true>,
+                        sb, 1, grid, 512, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K
+                    );
+                    return cudaGetLastError();
+                }
             }
+            launch_prefill_cfg(
+                s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, 1, true, 0, OUT_S32, false>,
+                sb, 1, grid, 512, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K
+            );
+            return cudaGetLastError();
         }
-        launch_prefill_cfg(
-            s4x_v1p1_prefill_turbo_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, 1, true, 0, OUT_S32, false>,
-            sb, 1, grid, 512, stream, d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl_prefill, nullptr, nullptr, d_out, M, N, K
-        );
-        return cudaGetLastError();
     }
     return cudaErrorInvalidValue;
 }
@@ -1405,7 +1418,7 @@ static cudaError_t dispatch_v1p1_impl(
 extern "C" cudaError_t s4x_v1p1_sm86_gemm_s32(
     const int8_t *d_A,
     const uint8_t *d_q_data,
-    const s4x_v1p1_tables_t *tbls,
+    const s4x_v1p1_sm86_tables_t *tbls,
     int32_t *d_C_s32,
     int M, int N, int K,
     s4x_v1p1_rate_t rate,
@@ -1427,7 +1440,7 @@ extern "C" cudaError_t s4x_v1p1_sm86_gemm_f16(
     const float *d_s_act,
     const uint8_t *d_q_data,
     const float *d_s_row_eff,
-    const s4x_v1p1_tables_t *tbls,
+    const s4x_v1p1_sm86_tables_t *tbls,
     const int8_t *d_sign_v128,
     const half *d_bias,
     half *d_Y_f16,
@@ -1443,9 +1456,10 @@ extern "C" cudaError_t s4x_v1p1_sm86_gemm_f16(
     float *d_ws = d_workspace_f32;
     if (act_mode == S4X_V1P1_ACT_TOK) {
         DISPATCH_V1P1_RATE(0, false);
-    } else {
+    } else if (act_mode == S4X_V1P1_ACT_B128) {
         DISPATCH_V1P1_RATE(1, false);
     }
+    return cudaErrorInvalidValue;
 }
 
 extern "C" cudaError_t s4x_v1p1_sm86_fused_rht128_quant_a8(
@@ -1457,12 +1471,17 @@ extern "C" cudaError_t s4x_v1p1_sm86_fused_rht128_quant_a8(
     s4x_v1p1_act_mode_t act_mode,
     cudaStream_t stream
 ) {
+    if (!d_X_f16 || !d_sign_u128 || !d_A_s8 || !d_s_act || M <= 0 || K <= 0 || (K & 127) != 0) {
+        return cudaErrorInvalidValue;
+    }
     if (act_mode == S4X_V1P1_ACT_B128) {
         int total_blocks = M * (K >> 7);
         int grid = (total_blocks + 7) / 8;
         s4x_v1p1_rht128_quant_b128_kernel<<<grid, 256, 0, stream>>>(d_X_f16, d_sign_u128, d_A_s8, d_s_act, M, K);
-    } else {
+    } else if (act_mode == S4X_V1P1_ACT_TOK) {
         s4x_v1p1_rht128_quant_tok_kernel<<<M, 256, 0, stream>>>(d_X_f16, d_sign_u128, d_A_s8, d_s_act, M, K);
+    } else {
+        return cudaErrorInvalidValue;
     }
     return cudaGetLastError();
 }
@@ -1475,6 +1494,9 @@ extern "C" cudaError_t s4x_v1p1_sm86_rht128_unrot_f16(
     int M, int N,
     cudaStream_t stream
 ) {
+    if (!d_Y_rot || !d_sign_v128 || !d_Y_out || M <= 0 || N <= 0 || (N & 127) != 0) {
+        return cudaErrorInvalidValue;
+    }
     int total_blocks = M * (N >> 7);
     int grid = (total_blocks + 7) / 8;
     s4x_v1p1_rht128_unrot_f16_kernel<<<grid, 256, 0, stream>>>(d_Y_rot, d_sign_v128, d_bias, d_Y_out, M, N);

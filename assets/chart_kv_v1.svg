@@ -16,12 +16,12 @@
   </defs>
 
   <rect width="780" height="470" rx="10" class="bg"/>
-  <text x="20" y="30" class="title">S4X-KV v1 — 4.41 bpw Quality vs 8-bit &amp; Real-Silicon Decode Speedup</text>
+  <text x="20" y="30" class="title">S4X-KV v1 — 4.41 bpw Quality (3K Multi-Domain) &amp; Silicon Decode Speedup</text>
   <text x="20" y="48" class="sub">Page-64 ChK+RHT-64+LM4 (K) &amp; RHT-128+LM4 (V) • 0 Viterbi • 0 SFU • 0 B Spill (CUDA sm_86 &amp; ROCm gfx1200)</text>
 
   <!-- TOP CARD: QUALITY (Qwen3-1.7B, 3K->512 EN/Code/TH + 4K NIAH) -->
   <rect x="16" y="62" width="748" height="196" rx="8" class="card"/>
-  <text x="30" y="84" class="sec">1. Long-Context Quality (Qwen3-1.7B BF16 Weights • 3K Prefill + 512 Eval • Top-1 Agreement ↑)</text>
+  <text x="30" y="84" class="sec">1. 3K Multi-Domain Quality (Qwen3-1.7B BF16 • EN/Code/TH • 3K+512 • Top-1 ↑)</text>
 
   <!-- Gridlines for 85%..100% mapped to x=220..580 (360px -> 24px per 1%) -->
   <line x1="220" y1="96" x2="220" y2="236" class="grid"/>

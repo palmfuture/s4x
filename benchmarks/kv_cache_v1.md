@@ -23,7 +23,7 @@ Evaluated on `3,072`-token prefill + `512`-token chunked continuation across **E
 
 ### Extended Long-Context Verification (`4K` & `16K` Continuation + 5-Depth NIAH, `Qwen/Qwen3-1.7B`)
 
-Evaluated on a mixed English / Code / Thai corpus at `4,096` and `15,872` prefill tokens (`+512` chunked eval) plus 5-depth NIAH (`10%, 30%, 50%, 70%, 90%`) at `4,096` and `16,384` tokens using exact normative `s4x-kv-v1` constants:
+Evaluated on a mixed English / Code / Thai corpus at `4,096` and `15,872` prefill tokens (`+512` chunked eval) plus 5-depth NIAH (`10%, 30%, 50%, 70%, 90%`) at `4,096` and `16,384` tokens using exact normative `s4x-kv-v1` constants. Raw data: [`data/kv_longctx_4k_16k_qwen3_1p7b.json`](data/kv_longctx_4k_16k_qwen3_1p7b.json).
 
 | Method | `4K` Eff. bpw | `4K` **KL ↓** | `4K` **Top-1 ↑** | `16K` Eff. bpw | `16K` **KL ↓** | `16K` **Top-1 ↑** | `16K` **PPL ↓** | NIAH `4K` / `16K` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -35,6 +35,8 @@ Evaluated on a mixed English / Code / Thai corpus at `4,096` and `15,872` prefil
 ---
 
 ## 2. Real-Silicon Decode Speed (`H_q = 32`, `H_kv = 8`, `D = 128`, `BF16` Q/Out)
+
+*Note: `compression_ratio = 3.71x` (`4.3125 bpw`) in the microbenchmark JSONs measures core sealed 64-token pages (`8,832 B` vs `32,768 B` BF16); adding the `4`-sink + `128`-window BF16 tail yields `4.41 bpw` (`3.63x`) effective at `16K`.*
 
 ### NVIDIA GeForce RTX 3060 (`sm_86`, 120 W Cap)
 Raw data: [`data/kv_bench_sm86.json`](data/kv_bench_sm86.json). Verification: `42/42 PASS`, strict `0-bit mismatch` on `seal_page64`, `0 B` register spill across `20/20` kernels, `0` warnings.

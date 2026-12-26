@@ -4,7 +4,7 @@
 
 `S4X` is a clean-room LLM compression and GPU kernel family combining:
 - **`S4X-RPQ` (`s4x-rpq-v1.1`):** Sub-4-bit (`2.5–4.0 bpw`) weight quantization with **0 SFU instructions** and hardware-native `INT8` Tensor Core / WMMA execution.
-- **`S4X-KV` (`s4x-kv-v1`):** Online **`4.41 bpw` (`3.63x` vs BF16)** Paged KV Cache compression that **beats `FP8` and `INT8` KV quality** (`KL 0.00155` vs `0.00211`, `Top-1 98.56%` vs `98.17%`) and runs **`2.3x – 3.6x` faster than `BF16` decode** on both NVIDIA and AMD GPUs, with adapters for **`vLLM V1`** and **`TensorFold`**.
+- **`S4X-KV` (`s4x-kv-v1`):** Online **`4.41 bpw` (`3.63x` vs BF16 @16K; `4.3125 bpw` / `3.71x` core sealed pages)** Paged KV Cache compression that beats `FP8`/`INT8` on 3K multi-domain eval (`KL 0.00155` vs `0.00211`, `Top-1 98.56%` vs `98.17%`), matches `FP8`/`BF16` perplexity on `4K–16K` (`2.9552` vs `2.9538`/`2.9442`) with `6.3x–10.0x` lower KL than `NVFP4_b16` at nearly half the memory of `FP8`, and runs **`2.0x – 3.6x` faster than `BF16` decode** on both NVIDIA and AMD GPUs, with adapters for **`vLLM V1`** and **`TensorFold`**.
 
 ---
 
@@ -70,9 +70,9 @@ Measured on real **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, Wave32 `WMMA INT8`)**
 
 ---
 
-## `S4X-KV v1` — 4.41 bpw KV Cache Beating 8-bit (`FP8` / `INT8`)
+## `S4X-KV v1` — 4.41 bpw KV Cache (Near-8-Bit Quality, `2.0x–3.6x` Faster Decode)
 
-`S4X-KV v1` (`spec/KV_FORMAT.md`) compresses completed `64`-token pages with **zero Viterbi, zero SFU, and zero FP8/FP4 hardware dependencies**:
+`S4X-KV v1` (`spec/KV_FORMAT.md`) compresses completed `64`-token pages with **zero Viterbi, zero SFU, and zero FP8/FP4 hardware dependencies** (`4.3125 bpw` / `3.71x` core sealed-page ratio in microbench JSONs; `4.41 bpw` / `3.63x` effective @16K including `4` BF16 sink + `128` BF16 recent window tokens):
 - **Keys (`4.50 bpw`):** Per-channel mean centering (`k_mu`) + `RHT-64` along the 64-token page + 4-bit `N(0,1)` Gaussian Lloyd-Max. Decode uses **`R64^T` linearity** (`1` FWHT-64 per 64-token page instead of `D` transforms).
 - **Values (`4.125 bpw`):** Per-token `RHT-128` (`RHT-64` for `D=64`) + 4-bit Gaussian Lloyd-Max, with optional `v_skip_unrot=1` to feed `S4X-RPQ` `o_proj` directly without runtime unrotation.
 - **Engine Support:** Verified **`vLLM V1`** `AttentionBackend` (`block_size=64`, `torch.compile` + `CUDAGraph` `0.0` diff) and **`TensorFold`** Zig CUDA Driver + `sm_86`/`sm_120` PTX bindings (`zig test` 2/2 pass).
@@ -88,7 +88,7 @@ Measured on real **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, Wave32 `WMMA INT8`)**
 | **Decode `bs=8, T=2K / 32K`** | **`133.8 µs` (`2.48x`)** / **`1.95 ms` (`2.69x`)** | **`76.8 µs` (`3.59x`)** / **`1.11 ms` (`3.18x`, `261.6 GB/s`)** |
 | **Write (`seal_page64`, `1` page = 64 tok)** | **`24.89 µs`** (`0.39 µs/tok`) | **`6.85 µs`** (`0.11 µs/tok`) |
 
-*(Full quality, NIAH 4K, and GPU latency tables: [`benchmarks/kv_cache_v1.md`](benchmarks/kv_cache_v1.md).)*
+*(Full 3K and 4K–16K quality, NIAH, and GPU latency tables: [`benchmarks/kv_cache_v1.md`](benchmarks/kv_cache_v1.md).)*
 
 ---
 

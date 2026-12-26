@@ -1,0 +1,362 @@
+{
+  "model": "Qwen/Qwen3-1.7B",
+  "gpu": "NVIDIA GeForce RTX 3060",
+  "head_dim": 128,
+  "elapsed_s": 61.2,
+  "kl_continuation": {
+    "4096": {
+      "BF16": {
+        "eff_bpw": 16.0,
+        "compression": 1.0,
+        "kl": 0.0,
+        "top1": 100.0,
+        "ppl": 3.4581
+      },
+      "FP8_E4M3": {
+        "eff_bpw": 8.125,
+        "compression": 1.97,
+        "kl": 0.002273,
+        "top1": 98.04,
+        "ppl": 3.4451
+      },
+      "NVFP4_b16": {
+        "eff_bpw": 4.5,
+        "compression": 3.56,
+        "kl": 0.044636,
+        "top1": 92.76,
+        "ppl": 3.6148
+      },
+      "S4X_KV_v1": {
+        "eff_bpw": 4.689,
+        "compression": 3.41,
+        "kl": 0.00447,
+        "top1": 97.65,
+        "ppl": 3.4747
+      }
+    },
+    "15872": {
+      "BF16": {
+        "eff_bpw": 16.0,
+        "compression": 1.0,
+        "kl": 0.0,
+        "top1": 100.0,
+        "ppl": 2.9442
+      },
+      "FP8_E4M3": {
+        "eff_bpw": 8.125,
+        "compression": 1.97,
+        "kl": 0.002493,
+        "top1": 98.24,
+        "ppl": 2.9538
+      },
+      "NVFP4_b16": {
+        "eff_bpw": 4.5,
+        "compression": 3.56,
+        "kl": 0.03874,
+        "top1": 95.69,
+        "ppl": 3.1827
+      },
+      "S4X_KV_v1": {
+        "eff_bpw": 4.41,
+        "compression": 3.63,
+        "kl": 0.006177,
+        "top1": 97.46,
+        "ppl": 2.9552
+      }
+    }
+  },
+  "niah": {
+    "4096": {
+      "BF16": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\n```\n```",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\n\n---\n\n## �",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\n\n### 3",
+            "pass": true
+          }
+        ]
+      },
+      "FP8_E4M3": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\n```\n```",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\n\n---\n\n## �",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\n\n### 3",
+            "pass": true
+          }
+        ]
+      },
+      "NVFP4_b16": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\n\n---\n\n## �",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\n\n---\n\n## �",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\n\n---\n\n## Hidden",
+            "pass": true
+          }
+        ]
+      },
+      "S4X_KV_v1": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n\n### 3",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\n```\n```",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\n\n---\n\n## �",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\n\n### 3",
+            "pass": true
+          }
+        ]
+      }
+    },
+    "16384": {
+      "BF16": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\nThe final answer",
+            "pass": true
+          }
+        ]
+      },
+      "FP8_E4M3": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n---\n\n##",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\nThe final answer",
+            "pass": true
+          }
+        ]
+      },
+      "NVFP4_b16": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\n\n---\n\n## Final",
+            "pass": true
+          }
+        ]
+      },
+      "S4X_KV_v1": {
+        "passed": 5,
+        "total": 5,
+        "cases": [
+          {
+            "depth": 0.1,
+            "expected": "482917",
+            "output": "482917.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.3,
+            "expected": "915342",
+            "output": "915342.\n---\n\n## Final",
+            "pass": true
+          },
+          {
+            "depth": 0.5,
+            "expected": "739104",
+            "output": "739104.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.7,
+            "expected": "268451",
+            "output": "268451.\nThe final answer",
+            "pass": true
+          },
+          {
+            "depth": 0.9,
+            "expected": "615829",
+            "output": "615829.\nThe final answer",
+            "pass": true
+          }
+        ]
+      }
+    }
+  }
+}

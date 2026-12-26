@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+# Copyright 2026 S4X-RPQ Authors
+# SPDX-License-Identifier: Apache-2.0
+"""
+Automated CPU Verification Suite for the S4X-RPQ v1.1 Quantizer & 256 B-Aligned Exporter.
+
+Runs locally on macOS/Linux CPU without requiring a GPU:
+  1. Verifies exact 0-bit parity of tbl_256 and tbl_1024 against reference/s4x_ref_decoder_v1p1.py
+     and spec/test_vectors_v1p1.json (exact element values, FNV-1a hashes, and SHA-256 digests).
+  2. Verifies two-sided RHT-128 / RHT-64 orthogonality and exact inverse round-trip.
+  3. Encodes synthetic N(0, 1) Gaussian matrices across all 4 normative profiles
+     (rpq_2p5, rpq_3p0, rpq_3p5, rpq_4p0), decodes every strip using the normative reference
+     decoder (reference/s4x_ref_decoder_v1p1.py), and verifies:
+       - exact strip byte sizes (320 / 384 / 448 / 512 B)
+       - 0-bit mismatch between encoder internal reconstruction and normative reference decoder
+       - strong SQNR (> 13 dB at 2.5 bpw up to > 21 dB at 4.0 bpw)
+       - end-to-end linear layer output fidelity Y = X W^T vs (X U) Q_rot^T V^T
+  4. Tests per-row symmetric INT8 embedding quantization (weight_i8 + scale_f32).
+  5. Tests the 256 B-aligned .safetensors writer on a dummy model dict (including mixed
+     aligned & unaligned tensor sizes) and asserts every real tensor and every q_data tensor
+     satisfies (8 + header_len + data_offsets[0]) % 256 == 0.
+  6. Runs cli.py end-to-end on a synthetic local HuggingFace checkpoint directory and verifies
+     exported .safetensors alignment, s4x_manifest.json schema, config.json quantization_config,
+     and reference decoding of exported q_data tensors.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import random
+import struct
+import sys
+import tempfile
+import time
+
+QUANTIZER_DIR = Path(__file__).resolve().parent
+REPO_ROOT = QUANTIZER_DIR.parent
+REF_DIR = REPO_ROOT / "reference"
+SPEC_DIR = REPO_ROOT / "spec"
+
+for p in (str(QUANTIZER_DIR), str(REF_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import s4x_ref_decoder_v1p1 as ref_dec  # noqa: E402
+from s4x_trellis_encoder import (  # noqa: E402
+    PROFILES,
+    STRIP_COLS,
+    STRIP_ROWS,
+    TwoSidedRHT,
+    build_s8_table,
+    quantize_linear_weight,
+    s4x_v1p1_init_s8_table_256,
+    s4x_v1p1_init_s8_table_1024,
+)
+from s4x_exporter import (  # noqa: E402
+    RawTensor,
+    quantize_per_row_symmetric_int8,
+    read_safetensors_file,
+    verify_aligned_safetensors,
+    write_aligned_safetensors,
+)
+from cli import quantize_checkpoint  # noqa: E402
+
+
+def _gaussian_matrix(rows: int, cols: int, seed: int) -> list:
+    rng = random.Random(seed)
+    return [[rng.gauss(0.0, 1.0) for _ in range(cols)] for _ in range(rows)]
+
+
+def _matmul_nt(a: list, b: list) -> list:
+    """Compute A @ B^T for A[M, K] and B[N, K]."""
+    m, k = len(a), len(a[0])
+    n = len(b)
+    out = [[0.0] * n for _ in range(m)]
+    for i in range(m):
+        ai = a[i]
+        oi = out[i]
+        for j in range(n):
+            bj = b[j]
+            s = 0.0
+            for t in range(k):
+                s += ai[t] * bj[t]
+            oi[j] = s
+    return out
+
+
+def _sqnr_db_2d(ref: list, est: list) -> float:
+    sig = 0.0
+    err = 0.0
+    for r_row, e_row in zip(ref, est):
+        for rv, ev in zip(r_row, e_row):
+            sig += rv * rv
+            d = rv - ev
+            err += d * d
+    return 10.0 * math.log10(max(sig, 1e-12) / max(err, 1e-12))
+
+
+def test_1_table_parity() -> None:
+    print("[Test 1] Normative int8 table parity (tbl_256 & tbl_1024)")
+    vectors = json.loads((SPEC_DIR / "test_vectors_v1p1.json").read_text(encoding="utf-8"))
+
+    enc_256 = s4x_v1p1_init_s8_table_256()
+    enc_1024 = s4x_v1p1_init_s8_table_1024()
+    ref_256 = ref_dec.build_s8_table(256)
+    ref_1024 = ref_dec.build_s8_table(1024)
+
+    assert enc_256 == ref_256, "tbl_256 element mismatch vs reference decoder!"
+    assert enc_1024 == ref_1024, "tbl_1024 element mismatch vs reference decoder!"
+    assert enc_256 == build_s8_table(256)
+    assert enc_1024 == build_s8_table(1024)
+
+    b256 = struct.pack("256b", *enc_256)
+    b1024 = struct.pack("1024b", *enc_1024)
+    fnv_256 = f"0x{ref_dec.fnv1a_64(b256):016x}"
+    fnv_1024 = f"0x{ref_dec.fnv1a_64(b1024):016x}"
+    sha_256 = hashlib.sha256(b256).hexdigest()
+    sha_1024 = hashlib.sha256(b1024).hexdigest()
+
+    assert fnv_256 == vectors["s8_table_256_fnv1a"], f"tbl_256 FNV-1a mismatch: {fnv_256}"
+    assert fnv_1024 == vectors["s8_table_1024_fnv1a"], f"tbl_1024 FNV-1a mismatch: {fnv_1024}"
+    assert sha_256 == vectors["s8_table_256_sha256"], f"tbl_256 SHA-256 mismatch: {sha_256}"
+    assert sha_1024 == vectors["s8_table_1024_sha256"], f"tbl_1024 SHA-256 mismatch: {sha_1024}"
+    print(f"  PASS tbl_256  fnv1a={fnv_256} sha256={sha_256[:16]}... (0-bit mismatch)")
+    print(f"  PASS tbl_1024 fnv1a={fnv_1024} sha256={sha_1024[:16]}... (0-bit mismatch)")
+
+
+def test_2_two_sided_rht_orthogonality() -> None:
+    print("[Test 2] Two-sided RHT-128 & RHT-64 orthogonality")
+    rht = TwoSidedRHT()
+    for rows, cols in [(128, 128), (64, 64), (128, 64)]:
+        w = _gaussian_matrix(rows, cols, seed=100 + rows + cols)
+        w_rot = rht.rotate_weight(w)
+        w_rec = rht.unrotate_weight(w_rot)
+        max_err = max(
+            abs(w[r][c] - w_rec[r][c])
+            for r in range(rows)
+            for c in range(cols)
+        )
+        assert max_err < 1e-5, f"RHT round-trip error too large for {(rows, cols)}: {max_err}"
+
+        # Check Y = X W^T == (X U) W_rot^T V^T
+        x = _gaussian_matrix(4, cols, seed=200 + cols)
+        y_direct = _matmul_nt(x, w)
+        x_rot = rht.apply_in(x)
+        y_rot = _matmul_nt(x_rot, w_rot)
+        y_rht = rht.apply_out_inv(y_rot)
+        y_err = max(
+            abs(y_direct[r][c] - y_rht[r][c])
+            for r in range(len(x))
+            for c in range(rows)
+        )
+        assert y_err < 1e-4, f"Two-sided linear identity error for {(rows, cols)}: {y_err}"
+        print(f"  PASS shape=({rows}x{cols}) roundtrip_max_err={max_err:.2e} linear_max_err={y_err:.2e}")
+
+
+def test_3_all_profiles_encode_decode_sqnr() -> dict:
+    print("[Test 3] All 4 profiles: encode + reference decode 0-bit parity + SQNR")
+    rht = TwoSidedRHT()
+    N, K = 128, 128
+    w = _gaussian_matrix(N, K, seed=42)
+    x = _gaussian_matrix(8, K, seed=99)
+    y_true = _matmul_nt(x, w)
+    x_rot = rht.apply_in(x)
+
+    expected_strip_bytes = {
+        "rpq_2p5": 320,
+        "rpq_3p0": 384,
+        "rpq_3p5": 448,
+        "rpq_4p0": 512,
+    }
+    min_sqnr_db = {
+        "rpq_2p5": 13.0,
+        "rpq_3p0": 15.5,
+        "rpq_3p5": 18.0,
+        "rpq_4p0": 21.0,
+    }
+    results = {}
+
+    for pname in ["rpq_2p5", "rpq_3p0", "rpq_3p5", "rpq_4p0"]:
+        t0 = time.time()
+        res = quantize_linear_weight(w, profile=pname, rht=rht, n_starts=2, apply_rht=True)
+        elapsed = time.time() - t0
+        prof = PROFILES[pname]
+        ref_prof = ref_dec.PROFILES_V1P1[pname]
+        ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+
+        nt, kt = N // STRIP_ROWS, K // STRIP_COLS
+        sb = prof.strip_bytes
+        assert sb == expected_strip_bytes[pname], f"Wrong strip_bytes for {pname}: {sb}"
+
+        q_data_raw = res["q_data"]
+        if isinstance(q_data_raw, (bytes, bytearray)):
+            q_bytes = bytes(q_data_raw)
+            assert res["q_data_shape"] == (nt, kt, sb)
+        else:
+            assert tuple(q_data_raw.shape) == (nt, kt, sb)
+            q_bytes = q_data_raw.detach().cpu().contiguous().numpy().tobytes() if hasattr(q_data_raw, "detach") else q_data_raw.tobytes()
+
+        assert len(q_bytes) == nt * kt * sb
+
+        # Decode every single 16x64 strip using normative reference/s4x_ref_decoder_v1p1.py
+        ref_q_s8 = [[0] * K for _ in range(N)]
+        for ni in range(nt):
+            for ki in range(kt):
+                off = (ni * kt + ki) * sb
+                strip_b = q_bytes[off : off + sb]
+                dec_1024 = ref_dec.decode_strip_v1p1_s8(strip_b, ref_prof, ref_tbl)
+                for dr in range(STRIP_ROWS):
+                    r = ni * STRIP_ROWS + dr
+                    c0 = ki * STRIP_COLS
+                    ref_q_s8[r][c0 : c0 + STRIP_COLS] = dec_1024[dr * STRIP_COLS : (dr + 1) * STRIP_COLS]
+
+        # Assert exact 0-bit mismatch on int8 weights AND float32 Q_rot
+        enc_q_s8 = res["q_s8"]
+        enc_q_rot = res["q_rot"]
+        s_row_eff = res["s_row_eff"]
+        if hasattr(enc_q_s8, "tolist"):
+            enc_q_s8 = enc_q_s8.tolist()
+            enc_q_rot = enc_q_rot.tolist()
+            s_row_eff = s_row_eff.tolist()
+
+        s8_mismatches = 0
+        f32_mismatches = 0
+        for r in range(N):
+            sr = struct.unpack("<f", struct.pack("<f", float(s_row_eff[r])))[0]
+            for c in range(K):
+                if int(enc_q_s8[r][c]) != int(ref_q_s8[r][c]):
+                    s8_mismatches += 1
+                ref_w = struct.unpack("<f", struct.pack("<f", float(ref_q_s8[r][c]) * sr))[0]
+                enc_w = struct.unpack("<f", struct.pack("<f", float(enc_q_rot[r][c])))[0]
+                if struct.pack("<f", ref_w) != struct.pack("<f", enc_w):
+                    f32_mismatches += 1
+
+        assert s8_mismatches == 0, f"{pname}: {s8_mismatches} int8 mismatches vs reference decoder!"
+        assert f32_mismatches == 0, f"{pname}: {f32_mismatches} float32 bit mismatches vs reference decoder!"
+
+        sqnr_w = res["sqnr_db"]
+        assert sqnr_w > min_sqnr_db[pname], f"{pname}: SQNR {sqnr_w:.2f} dB <= threshold {min_sqnr_db[pname]} dB"
+
+        # End-to-end linear output SQNR
+        y_rot_q = _matmul_nt(x_rot, enc_q_rot)
+        y_hat = rht.apply_out_inv(y_rot_q)
+        sqnr_y = _sqnr_db_2d(y_true, y_hat)
+        assert sqnr_y > min_sqnr_db[pname] - 1.0, f"{pname}: linear output SQNR too low: {sqnr_y:.2f} dB"
+
+        results[pname] = {
+            "strip_bytes": sb,
+            "sqnr_w_db": round(sqnr_w, 2),
+            "sqnr_y_db": round(sqnr_y, 2),
+            "s8_mismatches": s8_mismatches,
+            "f32_mismatches": f32_mismatches,
+            "elapsed_sec": round(elapsed, 3),
+        }
+        print(
+            f"  PASS {pname} | strip={sb:3d} B | SQNR(W)={sqnr_w:5.2f} dB | "
+            f"SQNR(Y)={sqnr_y:5.2f} dB | 0-bit mismatch (s8=0, f32=0) | {elapsed:.2f}s"
+        )
+    return results
+
+
+def test_4_embedding_int8_per_row() -> None:
+    print("[Test 4] Per-row symmetric INT8 embedding quantizer")
+    emb = _gaussian_matrix(64, 128, seed=777)
+    q_i8, scale_f32, deq = quantize_per_row_symmetric_int8(emb)
+    assert len(q_i8) == 64 and len(q_i8[0]) == 128
+    assert len(scale_f32) == 64
+    for r in range(64):
+        assert scale_f32[r] > 0.0
+        for v in q_i8[r]:
+            assert -127 <= v <= 127
+    sqnr = _sqnr_db_2d(emb, deq)
+    assert sqnr > 40.0, f"Per-row INT8 embedding SQNR too low: {sqnr:.2f} dB"
+    print(f"  PASS shape=(64x128) range=[-127, 127] SQNR={sqnr:.2f} dB")
+
+
+def test_5_aligned_safetensors_writer() -> dict:
+    print("[Test 5] 256 B-aligned .safetensors writer & physical offset verification")
+    rng = random.Random(1234)
+    # Mix of 256 B-aligned tensors and deliberately unaligned sizes (17 B, 52 B, 100 B, 320 B)
+    dummy_tensors = {
+        "model.layers.0.self_attn.q_proj.q_data": RawTensor.from_u8_bytes(
+            bytes(rng.getrandbits(8) for _ in range(8 * 2 * 384)), (8, 2, 384)
+        ),
+        "model.layers.0.self_attn.q_proj.s_row_eff": RawTensor.from_f32_list(
+            [rng.uniform(0.01, 0.1) for _ in range(128)], (128,)
+        ),
+        "model.layers.0.mlp.down_proj.q_data": RawTensor.from_u8_bytes(
+            bytes(rng.getrandbits(8) for _ in range(4 * 1 * 320)), (4, 1, 320)
+        ),
+        "model.layers.0.mlp.down_proj.s_row_eff": RawTensor.from_f32_list(
+            [rng.uniform(0.01, 0.1) for _ in range(64)], (64,)
+        ),
+        "model.layers.0.input_layernorm.weight": RawTensor.from_f32_list(
+            [1.0] * 13, (13,)  # 52 B (unaligned)
+        ),
+        "model.layers.0.scalar_unaligned": RawTensor.from_u8_bytes(
+            bytes(range(17)), (17,)  # 17 B (unaligned)
+        ),
+        "model.embed_tokens.weight_i8": RawTensor.from_i8_list(
+            [rng.randint(-127, 127) for _ in range(32 * 64)], (32, 64)
+        ),
+        "model.embed_tokens.scale_f32": RawTensor.from_f32_list(
+            [0.02] * 32, (32,)  # 128 B (unaligned)
+        ),
+    }
+
+    with tempfile.TemporaryDirectory(prefix="s4x_align_test_") as tmp:
+        out_file = Path(tmp) / "dummy.safetensors"
+        info = write_aligned_safetensors(
+            dummy_tensors,
+            out_file,
+            metadata={"format": "s4x-rpq-v1.1", "alignment_bytes": "256"},
+            align_bytes=256,
+        )
+
+        # Independent raw binary header parse
+        with out_file.open("rb") as f:
+            header_len = struct.unpack("<Q", f.read(8))[0]
+            hdr = json.loads(f.read(header_len).decode("utf-8"))
+
+        assert (8 + header_len) % 256 == 0, f"(8 + header_len)={8 + header_len} not 256 B aligned!"
+        q_data_checked = 0
+        for key, meta in hdr.items():
+            if key == "__metadata__" or key.startswith("__s4x_align_pad_"):
+                continue
+            data_offset = meta["data_offsets"][0]
+            phys_offset = 8 + header_len + data_offset
+            assert data_offset % 256 == 0, f"{key}: data_offset={data_offset} not 256 B aligned!"
+            assert phys_offset % 256 == 0, f"{key}: phys_offset={phys_offset} not 256 B aligned!"
+            if key.endswith(".q_data"):
+                q_data_checked += 1
+
+        assert q_data_checked == 2
+        # Verify 100% byte-for-byte round-trip
+        loaded, loaded_meta = read_safetensors_file(out_file)
+        assert loaded_meta["format"] == "s4x-rpq-v1.1"
+        assert set(loaded.keys()) == set(dummy_tensors.keys())
+        for key, orig_rt in dummy_tensors.items():
+            assert loaded[key] == orig_rt, f"Round-trip data mismatch for {key}!"
+
+        print(
+            f"  PASS file={info['size_bytes']} B | header_base={8 + header_len} B | "
+            f"tensors={info['n_tensors']} | align_pads={info['n_align_pads']} | "
+            f"q_data_checked={q_data_checked} (all % 256 == 0)"
+        )
+        return info
+
+
+def test_6_cli_end_to_end() -> None:
+    print("[Test 6] End-to-end CLI checkpoint quantization & export verification")
+    with tempfile.TemporaryDirectory(prefix="s4x_cli_e2e_") as tmp:
+        src_dir = Path(tmp) / "mini_hf_model"
+        dst_dir = Path(tmp) / "mini_s4x_out"
+        src_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build a synthetic mini HuggingFace checkpoint
+        (src_dir / "config.json").write_text(
+            json.dumps({"model_type": "llama", "hidden_size": 128, "vocab_size": 64}, indent=2),
+            encoding="utf-8",
+        )
+        (src_dir / "tokenizer_config.json").write_text(json.dumps({"bos_token": "<s>"}), encoding="utf-8")
+
+        w_q = _gaussian_matrix(128, 128, seed=10)
+        w_o = _gaussian_matrix(128, 128, seed=11)
+        w_emb = _gaussian_matrix(64, 128, seed=12)
+        src_tensors = {
+            "model.embed_tokens.weight": RawTensor.from_f32_list([v for r in w_emb for v in r], (64, 128)),
+            "model.layers.0.self_attn.q_proj.weight": RawTensor.from_f32_list([v for r in w_q for v in r], (128, 128)),
+            "model.layers.0.self_attn.o_proj.weight": RawTensor.from_f32_list([v for r in w_o for v in r], (128, 128)),
+            "model.layers.0.input_layernorm.weight": RawTensor.from_f32_list([1.0] * 128, (128,)),
+        }
+        write_aligned_safetensors(src_tensors, src_dir / "model.safetensors", align_bytes=256)
+
+        summary = quantize_checkpoint(
+            model_arg=str(src_dir),
+            output_dir=str(dst_dir),
+            profile="rpq_3p0",
+            act_mode="a8_b128",
+            embed_dtype="int8_per_row",
+            device="cpu",
+            n_starts=2,
+            quiet=True,
+        )
+        assert summary["n_linear_quantized"] == 2
+        assert summary["n_embed_quantized"] == 1
+        assert summary["n_tensors_kept"] == 1
+
+        # Verify output alignment, manifest, and updated config.json
+        st_info = verify_aligned_safetensors(dst_dir / "model.safetensors", align_bytes=256)
+        assert st_info["base_offset"] % 256 == 0
+        for k, abs_off in st_info["abs_offsets"].items():
+            assert abs_off % 256 == 0, f"CLI output tensor {k} abs_off={abs_off} not 256 B aligned"
+
+        manifest = json.loads((dst_dir / "s4x_manifest.json").read_text(encoding="utf-8"))
+        vectors = json.loads((SPEC_DIR / "test_vectors_v1p1.json").read_text(encoding="utf-8"))
+        assert manifest["format"] == "s4x-rpq-v1.1"
+        assert manifest["alignment_bytes"] == 256
+        assert manifest["tables"]["s8_256_sha256"] == vectors["s8_table_256_sha256"]
+        assert manifest["tables"]["s8_1024_sha256"] == vectors["s8_table_1024_sha256"]
+        assert manifest["layers"]["model.layers.0.self_attn.q_proj"]["tp_axis"] == "col"
+        assert manifest["layers"]["model.layers.0.self_attn.o_proj"]["tp_axis"] == "row"
+
+        cfg = json.loads((dst_dir / "config.json").read_text(encoding="utf-8"))
+        assert cfg["quantization_config"]["quant_method"] == "s4x_rpq"
+        assert cfg["quantization_config"]["profile"] == "rpq_3p0"
+        assert cfg["quantization_config"]["act_mode"] == "a8_b128"
+        assert cfg["quantization_config"]["embed_dtype"] == "int8_per_row"
+        assert (dst_dir / "tokenizer_config.json").exists()
+
+        # Verify exported q_data decodes cleanly with reference decoder
+        exported, _ = read_safetensors_file(dst_dir / "model.safetensors")
+        q_rt = exported["model.layers.0.self_attn.q_proj.q_data"]
+        assert q_rt.shape == (8, 2, 384) and q_rt.dtype == "U8"
+        ref_prof = ref_dec.PROFILES_V1P1["rpq_3p0"]
+        ref_tbl = ref_dec.build_s8_table(256)
+        first_strip_q = ref_dec.decode_strip_v1p1_s8(q_rt.data[:384], ref_prof, ref_tbl)
+        assert len(first_strip_q) == 1024
+
+        print(
+            f"  PASS CLI e2e | linear=2 embed=1 kept=1 | mean_SQNR={summary['mean_sqnr_db']:.2f} dB | "
+            f"quant_method={cfg['quantization_config']['quant_method']} | 256 B aligned"
+        )
+
+
+def main() -> int:
+    print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
+    test_1_table_parity()
+    test_2_two_sided_rht_orthogonality()
+    test_3_all_profiles_encode_decode_sqnr()
+    test_4_embedding_int8_per_row()
+    test_5_aligned_safetensors_writer()
+    test_6_cli_end_to_end()
+    print("=== ALL 6 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

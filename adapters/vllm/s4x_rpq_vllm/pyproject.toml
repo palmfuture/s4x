@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s4x-rpq-vllm"
+version = "1.1.0"
+description = "S4X-RPQ v1.1 quantization plugin and custom ops for vLLM (ROCm gfx1200; CUDA sm_86 ready)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy",
+]
+
+[project.entry-points."vllm.general_plugins"]
+s4x_rpq = "s4x_vllm:register"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["s4x_vllm*"]

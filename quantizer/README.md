@@ -1,0 +1,77 @@
+# S4X-RPQ v1.1 Standalone Quantizer & 256 B-Aligned Exporter
+
+Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **S4X-RPQ v1.1** weight format (`../spec/FORMAT.md`).
+
+## Components
+
+| File | Description |
+|---|---|
+| `s4x_trellis_encoder.py` | Standalone Viterbi trellis encoder (`V = 4`, `L = 14`, `H1` hash), exact symmetric `int8` quantile tables (`256 B` / `1,024 B`), two-sided `RHT-128` (`xorshift32` seeds `u128=20261226`, `v128=20261227`), and `16x64` strip packing across all 4 profiles. Supports CUDA (PyTorch inline kernel), fast C99 CPU (`ctypes`), and pure-Python fallback. |
+| `s4x_exporter.py` | Strict `256 B`-aligned `.safetensors` writer (`__s4x_align_pad_*` + header alignment padding), verifier, sharder, `s4x_manifest.json` generator, per-row symmetric `INT8` embedding quantizer (`weight_i8` + `scale_f32`), and `config.json` updater. |
+| `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI. |
+| `test_quantizer.py` | Self-contained CPU verification suite checking table parity, RHT orthogonality, 0-bit mismatch vs `../reference/s4x_ref_decoder_v1p1.py`, SQNR across all 4 profiles, 256 B `.safetensors` alignment, and CLI end-to-end export. |
+
+## Normative Bitrate Profiles
+
+| Profile | Nominal bpw | `K_C` | `F_BITS` | `n_bins` | Strip Bytes (`16x64`) |
+|---|---:|---:|---:|---:|---:|
+| `rpq_2p5` | `2.5` | `2` | `2` | `256` | `320` |
+| `rpq_3p0` | `3.0` | `4` | `2` | `256` | `384` |
+| `rpq_3p5` | `3.5` | `2` | `3` | `256` | `448` |
+| `rpq_4p0` | `4.0` | `4` | `3` | `1024` | `512` |
+
+## CLI Usage
+
+```bash
+python3 quantizer/cli.py \
+    --model <hf_or_local_path> \
+    --output <output_dir> \
+    --profile rpq_3p0 \
+    --act-mode a8_b128 \
+    --embed-dtype int8_per_row \
+    --device auto
+```
+
+Key options:
+- `--profile`: `rpq_2p5`, `rpq_3p0` (default), `rpq_3p5`, or `rpq_4p0`.
+- `--act-mode`: `a8_b128` (default) or `a8_tok`.
+- `--embed-dtype`: `int8_per_row` (default) or `keep`.
+- `--device`: `auto` (CUDA if available, else CPU), `cpu`, or `cuda`.
+- `--n-starts`: tail-biting Viterbi seed starts in `[1, 4]` (default: `2`).
+- `--calibrate-unit`: run per-layer unit grid search instead of profile default `u0`.
+- `--max-shard-gb`: maximum `.safetensors` shard size in GiB (default: `4.5`).
+- `--skip-modules`: comma-separated module name substrings to keep unquantized.
+
+The CLI outputs:
+- `256 B`-aligned `model.safetensors` (or sharded `model-00001-of-NNNNN.safetensors` + `model.safetensors.index.json`)
+- `s4x_manifest.json` matching `../spec/FORMAT.md`
+- Updated `config.json` with `quantization_config.quant_method = "s4x_rpq"`
+- Copied tokenizer and generation config files
+
+## Python API Example
+
+```python
+import torch
+from quantizer import TwoSidedRHT, quantize_linear_weight, write_aligned_safetensors
+
+w = torch.randn(512, 512)
+rht = TwoSidedRHT(device=w.device)
+res = quantize_linear_weight(w, profile="rpq_3p0", rht=rht)
+
+write_aligned_safetensors(
+    {
+        "layer.q_data": res["q_data"],        # uint8[32, 8, 384]
+        "layer.s_row_eff": res["s_row_eff"],  # float32[512]
+    },
+    "out/model.safetensors",
+)
+```
+
+## Verification
+
+Run syntax compilation and the full CPU test suite (no GPU required):
+
+```bash
+python3 -m py_compile quantizer/*.py
+python3 quantizer/test_quantizer.py
+```

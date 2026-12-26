@@ -58,7 +58,29 @@ Measured on real **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, Wave32 `WMMA INT8`)**
 | **`3.5 bpw`** (`rpq_3p5`) | `119.1 µs` (`137.3 µs`) | `217.0 GB/s (67.8%)` | **`2.99x`** / **`3.95x`** | **`94.14 TOPS`** | **`1.22x`** |
 | **`4.0 bpw`** (`rpq_4p0`) | `168.6 µs` (`179.6 µs`) | `175.1 GB/s (54.7%)` | **`2.11x`** / **`2.79x`** | **`89.43 TOPS`** | **`1.16x`** |
 
-*(Best-of-dispatch sweep across modes & split-K; default auto-dispatch is tuned to match these winners. On `Clef_mlp_up_12288x4096`, `3.5 bpw` Decode reaches **`84.5 µs` / `260.9 GB/s` (`81.5% MBU`)**, and `3.0 bpw` reaches **`82.3 µs` / `229.8 GB/s` (`71.8% MBU`)**.)*
+*(Best-of-dispatch sweep across modes & split-K; default auto-dispatch is tuned to match these winners. On `12288×4096` MLP up-projection, `3.5 bpw` Decode reaches **`84.5 µs` / `260.9 GB/s` (`81.5% MBU`)**, and `3.0 bpw` reaches **`82.3 µs` / `229.8 GB/s` (`71.8% MBU`)**.)*
+
+---
+
+## End-to-End `vLLM` Dual-Model Serving (`21B` Combined on Single `16 GB` RX 9060 XT)
+
+Measured live with **`vLLM 0.35.0 ROCm`** + [`adapters/vllm/s4x_rpq_vllm/`](adapters/vllm/s4x_rpq_vllm/) running **two models concurrently on one `15.92 GiB` consumer GPU** (`FP8` KV cache, `speculative_config=None`):
+- **Model A (`9B` Hybrid Classifier, `4.0 bpw`):** `5.42 GiB` weights, `32K` max context, `S4X_ACT_MODE=a8_tok` (`Mode 6: 256×128 WMMA`), `37/37 (100%)` 10-category classification parity (`0` flips vs BF16, `mean_delta = 0.00739`).
+- **Model B (`Gemma-4-12B Instruct`, `3.0 bpw`):** `5.34 GiB` weights, `16K` max context, fused `317.3 GB/s` W8A16 `lm_head` (`70.25 ms -> 3.17 ms`, `22.2x` speedup, `cos = 1.0000000`), `VLLM_COMPILE` + `PIECEWISE` HIPGraph `[1, 2, 4, 8]`.
+
+<p align="center">
+  <img src="assets/chart_e2e_rx9060xt.svg" alt="End-to-End vLLM Dual-Model Serving on AMD RX 9060 XT 16 GB" width="780" />
+</p>
+
+| Metric (`RX 9060 XT 16 GB`, Dual-Serve) | Eager Baseline | Tuned v2 (`VLLM_COMPILE` + HIPGraph + Fused `lm_head`) | Gain |
+|---|---:|---:|---:|
+| **Peak Combined VRAM (9B + 12B)** | `15.91 GiB (99.9%)` | **`15.39 GiB (96.7%)`** | Zero GTT spill |
+| **Gemma-4-12B `C=1` Warm Decode** | `10.63 tok/s` (`124 ms` TTFT) | **`43.74 – 43.98 tok/s`** (`51 ms` TTFT) | **`4.13x`** |
+| **Gemma-4-12B `C=8` Solo Aggregate** | `57.3 tok/s` (`7.36`/user) | **`173.9 tok/s`** (`23.25`/user) | **`3.03x`** |
+| **9B Hybrid Classifier (`C=8` / 10-Cat `p50`)** | `2.08 req/s` / `1,174.6 ms` | **`3.33 req/s`** / **`792.2 ms`** (`0/37` flips) | **`1.60x`** / **`1.48x`** |
+| **Simultaneous Dual-Load (`C=4` Each)** | `30.6 tok/s` + `1.04 req/s` | **`82.7 tok/s` + `2.75 req/s`** | **`2.70x` / `2.64x`** |
+
+*(Full methodology, cold-vs-warm breakdown, and raw JSON: [`benchmarks/e2e_vllm_rx9060xt.md`](benchmarks/e2e_vllm_rx9060xt.md).)*
 
 ---
 
@@ -117,12 +139,19 @@ s4x/
 │       ├── s4x_bench_v1p1_gfx1200.hip  # 800-case verifier & hipBLASLt benchmark
 │       ├── s4x_kv_v1_gfx1200.{h,hip}   # RDNA 4 gfx1200 Wave32 S4X-KV seal & Split-KV decode
 │       └── s4x_kv_bench_v1_gfx1200.hip # KV verifier & RX 9060 XT benchmark
+├── quantizer/
+│   ├── s4x_trellis_encoder.py          # Standalone S4X-RPQ v1.1 Viterbi encoder (CUDA/C99/Python)
+│   ├── s4x_exporter.py                 # 256 B-aligned .safetensors writer & manifest generator
+│   ├── cli.py                          # Layer-by-layer HuggingFace model quantization CLI
+│   └── test_quantizer.py               # Automated CPU 0-bit parity & 256 B alignment test suite
 ├── adapters/
+│   ├── vllm/s4x_rpq_vllm/              # vLLM S4X-RPQ weight plugin (ROCm gfx1200 + fused W8A16 lm_head)
 │   ├── vllm/s4x_kv_vllm/               # vLLM V1 AttentionBackend + PyTorch SymInt custom ops
 │   └── tensorfold/                     # TensorFold Zig CUDA Driver + C-ABI FFI bindings
 ├── benchmarks/
 │   ├── rtx3060_120w_sm86.md            # Full RTX 3060 120 W weight & Gemma-4 quality report
 │   ├── rx9060xt_gfx1200.md             # Full AMD RX 9060 XT RDNA 4 weight benchmark report
+│   ├── e2e_vllm_rx9060xt.md            # Live E2E vLLM 21B dual-serving report on RX 9060 XT 16 GB
 │   ├── kv_cache_v1.md                  # Full S4X-KV v1 quality & CUDA/ROCm speed report
 │   └── data/                           # Raw JSON measurements, PTX/ISA audits & logs
 ├── Makefile
@@ -163,8 +192,9 @@ Builds `libs4x_gemm_v1p1_gfx1200.so` / `libs4x_kv_v1_gfx1200.so` via `hipcc --of
 - [x] NVIDIA Ampere (`sm_86`) `0`-spill CUDA GEMV/GEMM kernels + Fused RHT-128 epilogue
 - [x] AMD RDNA 4 (`gfx1200`) `0`-spill Wave32 `WMMA INT8` HIP kernels (`kernels/rocm_gfx1200/`)
 - [x] `S4X-KV v1` (`4.41 bpw`) KV cache spec, CUDA `sm_86` + ROCm `gfx1200` kernels, `vLLM V1` & `TensorFold` adapters
-- [ ] Standalone `v1.1` CUDA Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
-- [ ] `S4X-RPQ` `vLLM` weight plugin (`CUDA` & `ROCm`) + MoE fused kernel (`s4x_fused_moe_sm86`)
+- [x] Standalone `v1.1` Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
+- [x] `S4X-RPQ` `vLLM` ROCm `gfx1200` weight plugin (`adapters/vllm/s4x_rpq_vllm/`, verified `21B` dual-serving on `16 GB` RX 9060 XT)
+- [ ] `S4X-RPQ` `vLLM` CUDA `sm_86` plugin parity, `RHT-64` kernel fallback, E2E Weight+KV hybrid shim, and MoE fused kernel (`s4x_fused_moe_sm86`)
 
 ---
 

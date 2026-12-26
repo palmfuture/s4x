@@ -1,9 +1,9 @@
 /*
- * S4X-RPQ v1.1 Normative C99 Reference Decoder Header (Clean-Room 100%)
- * Locked Stage A3b Specification:
+ * S4X-RPQ v1.1 Normative C99 Reference Decoder Header
+ * Normative v1.1 Specification:
  *   - V = 4, L = 14 (S = 16,384 states), H1 (1-mul SHA-256 sqrt-prime hash)
- *   - n_bins = 256  (Zero-Split Pair256 L1-friendly) for 2.5 / 3.0 / 3.5 bpw
- *   - n_bins = 1024 (1,024-byte exact symmetric s8)  for 4.0 bpw
+ *   - n_bins = 256  (256-byte exact symmetric s8)   for 2.5 / 3.0 / 3.5 bpw
+ *   - n_bins = 1024 (1,024-byte exact symmetric s8) for 4.0 bpw
  *   - Zero SFU instructions in decode path
  */
 #ifndef S4X_REF_DECODER_V1P1_H

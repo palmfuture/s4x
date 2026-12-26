@@ -1,13 +1,13 @@
 /*
  * S4X-RPQ v1.1 High-Performance Inference GEMM/GEMV Kernels for NVIDIA Ampere (sm_86)
- * Stage A3b Locked Specification (Clean-Room 100%):
+ * Normative v1.1 Specification:
  *   - V = 4, L = 14, H1 (1-mul SHA-256 sqrt-prime hash)
- *   - n_bins = 256  (Zero-Split Pair256 L1 for Decode; 256 B SMEM for Prefill) for 2.5 / 3.0 / 3.5 bpw
- *   - n_bins = 1024 (1,024 B SMEM exact s8)                                    for 4.0 bpw
- *   - Zero SFU ops, 0 B local spill, <= 50 KiB dynamic SMEM (<< 99 KiB Gate 2b limit)
- *   - Mode 1 (Decode M=1..8): Lock-Free Split-K Zero-SMEM Pair256 L1 (__ldcs + __dp4a + Fused RHT-128 reduce)
+ *   - n_bins = 256  (256 B on-chip SMEM exact s8, zero L1 thrashing)   for 2.5 / 3.0 / 3.5 bpw
+ *   - n_bins = 1024 (1,024 B on-chip SMEM exact s8, zero L1 thrashing) for 4.0 bpw
+ *   - Zero SFU ops, 0 B local spill, <= 49 KiB dynamic SMEM (<< 99 KiB sm_86 limit)
+ *   - Mode 1 (Decode M=1..8): Lock-Free Split-K Lean SMEM (coalesced uint4 strip load + lop3 + __dp4a + Fused RHT-128 reduce)
  *   - Mode 2..6 (Prefill M=16..2048): 1-Sync Double-Buffered sA[2]+sW[2] + Preloaded B Fragments +
- *     2-Warp/Strip Cooperative Decode (Mode 2/5/6) + FUSED In-Epilogue RHT-128 Unrotation (Mode 3/4/6)
+ *     2-Warp/Strip Coalesced Cooperative Decode (Mode 2/5/6) + FUSED In-Epilogue RHT-128 Unrotation (Mode 3/4/6)
  */
 
 #include "s4x_gemm_v1p1_sm86.h"

@@ -1,10 +1,10 @@
 /*
  * S4X-RPQ v1.1 Inference GEMM/GEMV Header for NVIDIA Ampere (sm_86)
- * Locked Stage A3b Spec:
+ * Normative v1.1 Specification:
  *   - V = 4, L = 14, H1 (1-mul SHA-256 sqrt-prime hash)
- *   - n_bins = 256  (Zero-Split Pair256 L1) for 2.5 / 3.0 / 3.5 bpw
- *   - n_bins = 1024 (1,024 B SMEM exact s8) for 4.0 bpw
- *   - Zero SFU, 0 B local spill, <= 48 KiB static SMEM
+ *   - n_bins = 256  (256 B on-chip SMEM exact s8)   for 2.5 / 3.0 / 3.5 bpw
+ *   - n_bins = 1024 (1,024 B on-chip SMEM exact s8) for 4.0 bpw
+ *   - Zero SFU, 0 B local spill, <= 49 KiB dynamic SMEM
  *   - Fused RHT-128 Output Unrotation Epilogue (zero intermediate Y_rot DRAM traffic)
  */
 #ifndef S4X_GEMM_V1P1_SM86_H

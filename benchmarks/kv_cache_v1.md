@@ -21,6 +21,17 @@ Evaluated on `3,072`-token prefill + `512`-token chunked continuation across **E
 
 - **Key Ablation:** Per-channel page-64 Keys *without* `RHT-64` along the token axis scored `KL = 2.03778` (`Top-1 = 65.17%`); enabling `RHT-64` dropped KL by **`259x`** to `0.00786` (`97.65%`) without sinks, and to **`0.001553` (`98.56%`)** with `4` sinks + `128` window — beating both `FP8` and `INT8` at nearly half the memory.
 
+### Extended Long-Context Verification (`4K` & `16K` Continuation + 5-Depth NIAH, `Qwen/Qwen3-1.7B`)
+
+Evaluated on a mixed English / Code / Thai corpus at `4,096` and `15,872` prefill tokens (`+512` chunked eval) plus 5-depth NIAH (`10%, 30%, 50%, 70%, 90%`) at `4,096` and `16,384` tokens using exact normative `s4x-kv-v1` constants:
+
+| Method | `4K` Eff. bpw | `4K` **KL ↓** | `4K` **Top-1 ↑** | `16K` Eff. bpw | `16K` **KL ↓** | `16K` **Top-1 ↑** | `16K` **PPL ↓** | NIAH `4K` / `16K` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `BF16` | `16.00b` (`1.00x`) | `0.000000` | `100.00%` | `16.00b` (`1.00x`) | `0.000000` | `100.00%` | `2.9442` | `5/5` / `5/5` |
+| `FP8_E4M3` | `8.12b` (`1.97x`) | `0.002273` | `98.04%` | `8.12b` (`1.97x`) | `0.002493` | `98.24%` | `2.9538` | `5/5` / `5/5` |
+| `NVFP4_b16` | `4.50b` (`3.56x`) | `0.044636` | `92.76%` | `4.50b` (`3.56x`) | `0.038740` | `95.69%` | `3.1827` | `5/5` / `5/5` |
+| **`S4X-KV v1`** | **`4.69b` (`3.41x`)** | **`0.004470`** | **`97.65%`** | **`4.41b` (`3.63x`)** | **`0.006177`** | **`97.46%`** | **`2.9552`** | **`5/5` / `5/5`** |
+
 ---
 
 ## 2. Real-Silicon Decode Speed (`H_q = 32`, `H_kv = 8`, `D = 128`, `BF16` Q/Out)
@@ -61,10 +72,14 @@ Raw data: [`data/kv_bench_gfx1200.json`](data/kv_bench_gfx1200.json). Verificati
 
 ## 3. Engine Adapters Verified
 
-- **vLLM V1 (`adapters/vllm/s4x_kv_vllm/`):** Tested inside `vllm/vllm-openai:v0.34.0` (`PyTorch 2.14.0+cu130`) on `RTX 3060`:
+- **vLLM V1 CUDA (`adapters/vllm/s4x_kv_vllm/`):** Tested inside `vllm/vllm-openai:v0.34.0` (`PyTorch 2.14.0+cu130`) on `RTX 3060` (`sm_86`):
   - `torch.ops.s4x_kv_v1.{seal_page64, paged_decode}` accuracy `<= 0.000122` (`FP16` & `BF16`, `D = 64/128/256`).
   - `torch.compile(fullgraph=True, dynamic=True)` and `torch.cuda.CUDAGraph` replay: **`0.000000`** diff vs eager.
   - Registered `AttentionBackendEnum.S4X_KV_V1` (`block_size = 64`); 70-step autoregressive decode with live mid-decode page sealing passed (`max_err_vs_ref = 0.000122`, `min_cos_vs_bf16 = 0.99698`).
+- **vLLM V1 ROCm (`adapters/vllm/s4x_kv_vllm/`):** Built with `0` warnings (`python3 build_kv_ops.py gfx1200`) and verified inside `vllm/vllm-openai-rocm:v0.35.0-rocm101` on `RX 9060 XT` (`gfx1200`):
+  - `torch.ops.s4x_kv_v1.{seal_page64, paged_decode}` accuracy: `0.000000` (`BF16 D=128/256`), `<= 0.000061` (`FP16 D=64/128`).
+  - `torch.compile(fullgraph=True, dynamic=True)` and HIP/CUDA Graph capture/replay: **`0.000000`** diff vs eager.
+  - Registered `AttentionBackendEnum.S4X_KV_V1` (`block_size = 64`); 70-step autoregressive decode with live page sealing passed (`max_err_vs_ref = 0.000122`, `min_cos_vs_bf16 = 0.99691`).
 - **TensorFold (`adapters/tensorfold/`):**
   - Clean PTX verified on both `-arch=sm_86` and `-arch=sm_120` exposing all 6 `extern "C"` kernel symbols (`s4x_kv_v1_{seal_page64, paged_decode, paged_decode_reduce}_{f16, bf16}`).
   - `zig test adapters/tensorfold/s4x_kv_v1_tf.zig`: **2/2 PASS** on Zig `0.17.0`.

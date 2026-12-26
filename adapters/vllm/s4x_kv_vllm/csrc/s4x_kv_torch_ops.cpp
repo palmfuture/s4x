@@ -10,12 +10,19 @@
  */
 
 #include <ATen/ATen.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <c10/cuda/CUDAStream.h>
 #include <torch/library.h>
 
+#ifdef S4X_KV_USE_ROCM
+#include <c10/core/DeviceGuard.h>
+#include <c10/hip/HIPStream.h>
+#include "s4x_kv_v1_common.h"
+#include "s4x_kv_v1_gfx1200.h"
+#else
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
 #include "s4x_kv_v1_common.h"
 #include "s4x_kv_v1_sm86.h"
+#endif
 
 namespace {
 
@@ -116,6 +123,22 @@ void seal_page64_cuda(
 
     if (num_seal_pages == 0) return;
 
+#ifdef S4X_KV_USE_ROCM
+    const c10::DeviceGuard device_guard(k_in.device());
+    hipStream_t stream = c10::hip::getCurrentHIPStream(k_in.device().index()).stream();
+
+    hipError_t err = s4x_kv_v1_gfx1200_seal_page64(
+        k_in.data_ptr(),
+        v_in.data_ptr(),
+        page_ids.data_ptr<int32_t>(),
+        &pool,
+        (int32_t)num_seal_pages,
+        dt,
+        stream
+    );
+    TORCH_CHECK(err == hipSuccess,
+                "s4x_kv_v1.seal_page64 HIP error: ", hipGetErrorString(err));
+#else
     const c10::cuda::CUDAGuard device_guard(k_in.device());
     cudaStream_t stream = c10::cuda::getCurrentCUDAStream(k_in.device().index()).stream();
 
@@ -130,6 +153,7 @@ void seal_page64_cuda(
     );
     TORCH_CHECK(err == cudaSuccess,
                 "s4x_kv_v1.seal_page64 CUDA error: ", cudaGetErrorString(err));
+#endif
 }
 
 at::Tensor paged_decode_cuda(
@@ -177,6 +201,9 @@ at::Tensor paged_decode_cuda(
     const void*    v_tail_ptr = nullptr;
     const int32_t* n_tail_ptr = nullptr;
     int32_t        max_tail   = 0;
+#ifdef S4X_KV_USE_ROCM
+    at::Tensor kt_bhtd, vt_bhtd;
+#endif
 
     if (k_tail_opt.has_value() || v_tail_opt.has_value() || num_tail_tokens_opt.has_value()) {
         TORCH_CHECK(k_tail_opt.has_value() && v_tail_opt.has_value() && num_tail_tokens_opt.has_value(),
@@ -185,7 +212,7 @@ at::Tensor paged_decode_cuda(
         const at::Tensor& vt = *v_tail_opt;
         const at::Tensor& nt = *num_tail_tokens_opt;
         TORCH_CHECK(kt.is_cuda() && vt.is_cuda() && nt.is_cuda(),
-                    "s4x_kv_v1.paged_decode: tail tensors must be CUDA");
+                    "s4x_kv_v1.paged_decode: tail tensors must be GPU tensors");
         TORCH_CHECK(kt.is_contiguous() && vt.is_contiguous() && nt.is_contiguous(),
                     "s4x_kv_v1.paged_decode: tail tensors must be contiguous");
         TORCH_CHECK(kt.scalar_type() == q.scalar_type() && vt.scalar_type() == q.scalar_type(),
@@ -198,12 +225,62 @@ at::Tensor paged_decode_cuda(
                     "s4x_kv_v1.paged_decode: k_tail/v_tail shape mismatch");
         max_tail = (int32_t)kt.size(1);
         if (max_tail > 0) {
+#ifdef S4X_KV_USE_ROCM
+            /* gfx1200 kernel expects [B, H_kv, max_tail, D] */
+            kt_bhtd = kt.transpose(1, 2).contiguous();
+            vt_bhtd = vt.transpose(1, 2).contiguous();
+            k_tail_ptr = kt_bhtd.data_ptr();
+            v_tail_ptr = vt_bhtd.data_ptr();
+#else
             k_tail_ptr = kt.data_ptr();
             v_tail_ptr = vt.data_ptr();
+#endif
             n_tail_ptr = nt.data_ptr<int32_t>();
         }
     }
 
+#ifdef S4X_KV_USE_ROCM
+    const c10::DeviceGuard device_guard(q.device());
+    hipStream_t stream = c10::hip::getCurrentHIPStream(q.device().index()).stream();
+
+    at::Tensor out = at::empty(q.sizes(), q.options());
+
+    size_t ws_bytes = s4x_kv_v1_gfx1200_paged_decode_workspace_bytes(
+        (int32_t)B, (int32_t)H_q, pool.head_dim, (int32_t)max_pages
+    );
+    at::Tensor ws_tensor;
+    void* ws_ptr = nullptr;
+    if (ws_bytes > 0) {
+        ws_tensor = at::empty({(int64_t)ws_bytes}, q.options().dtype(at::kByte));
+        ws_ptr = ws_tensor.data_ptr();
+    }
+
+    hipError_t err = s4x_kv_v1_gfx1200_paged_decode(
+        q.data_ptr(),
+        &pool,
+        (max_pages > 0) ? block_tables.data_ptr<int32_t>() : nullptr,
+        (int32_t)max_pages,
+        (max_pages > 0) ? num_sealed_pages.data_ptr<int32_t>() : nullptr,
+        k_tail_ptr,
+        v_tail_ptr,
+        max_tail,
+        n_tail_ptr,
+        out.data_ptr(),
+        (int32_t)B,
+        (int32_t)H_q,
+        pool.num_kv_heads,
+        pool.head_dim,
+        (float)sm_scale,
+        (int32_t)v_skip_unrot,
+        dt,
+        ws_ptr,
+        ws_bytes,
+        stream
+    );
+    TORCH_CHECK(err == hipSuccess,
+                "s4x_kv_v1.paged_decode HIP error: ", hipGetErrorString(err));
+    return out;
+#else
     const c10::cuda::CUDAGuard device_guard(q.device());
     cudaStream_t stream = c10::cuda::getCurrentCUDAStream(q.device().index()).stream();
 
@@ -242,6 +319,7 @@ at::Tensor paged_decode_cuda(
     TORCH_CHECK(err == cudaSuccess,
                 "s4x_kv_v1.paged_decode CUDA error: ", cudaGetErrorString(err));
     return out;
+#endif
 }
 
 /* ---------- Dynamic SymInt Meta Implementations (torch.compile safe) ---------- */

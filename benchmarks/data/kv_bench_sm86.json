@@ -1,0 +1,23 @@
+{
+  "format": "s4x-kv-v1",
+  "device": "NVIDIA GeForce RTX 3060",
+  "arch": "sm_86",
+  "sm_count": 28,
+  "dtype": "bf16",
+  "config": {"num_q_heads": 32, "num_kv_heads": 8, "head_dim": 128, "page_tokens": 64},
+  "decode": [
+    {"batch_size": 1, "seq_len": 2048, "num_pages": 32, "num_splits": 8, "s4x_kv_us": 36.84, "s4x_kv_bw_gbs": 61.81, "bf16_us": 85.25, "bf16_bw_gbs": 98.59, "speedup_vs_bf16": 2.314},
+    {"batch_size": 1, "seq_len": 8192, "num_pages": 128, "num_splits": 16, "s4x_kv_us": 76.30, "s4x_kv_bw_gbs": 118.75, "bf16_us": 179.36, "bf16_bw_gbs": 187.17, "speedup_vs_bf16": 2.351},
+    {"batch_size": 1, "seq_len": 16384, "num_pages": 256, "num_splits": 16, "s4x_kv_us": 139.00, "s4x_kv_bw_gbs": 130.25, "bf16_us": 345.81, "bf16_bw_gbs": 194.11, "speedup_vs_bf16": 2.488},
+    {"batch_size": 1, "seq_len": 32768, "num_pages": 512, "num_splits": 16, "s4x_kv_us": 254.84, "s4x_kv_bw_gbs": 142.02, "bf16_us": 660.89, "bf16_bw_gbs": 203.11, "speedup_vs_bf16": 2.593},
+    {"batch_size": 8, "seq_len": 2048, "num_pages": 32, "num_splits": 2, "s4x_kv_us": 133.83, "s4x_kv_bw_gbs": 136.13, "bf16_us": 331.66, "bf16_bw_gbs": 202.74, "speedup_vs_bf16": 2.478},
+    {"batch_size": 8, "seq_len": 8192, "num_pages": 128, "num_splits": 2, "s4x_kv_us": 490.60, "s4x_kv_bw_gbs": 147.74, "bf16_us": 1310.36, "bf16_bw_gbs": 204.96, "speedup_vs_bf16": 2.671},
+    {"batch_size": 8, "seq_len": 16384, "num_pages": 256, "num_splits": 2, "s4x_kv_us": 965.93, "s4x_kv_bw_gbs": 149.94, "bf16_us": 2612.92, "bf16_bw_gbs": 205.52, "speedup_vs_bf16": 2.705},
+    {"batch_size": 8, "seq_len": 32768, "num_pages": 512, "num_splits": 2, "s4x_kv_us": 1951.53, "s4x_kv_bw_gbs": 148.36, "bf16_us": 5244.24, "bf16_bw_gbs": 204.77, "speedup_vs_bf16": 2.687}
+  ],
+  "seal_page64": [
+    {"num_pages": 1, "latency_us": 24.89, "eff_bw_gbs": 13.37},
+    {"num_pages": 8, "latency_us": 101.17, "eff_bw_gbs": 26.32},
+    {"num_pages": 64, "latency_us": 651.86, "eff_bw_gbs": 32.67}
+  ]
+}

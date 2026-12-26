@@ -1,0 +1,630 @@
+{
+  "model": "Qwen/Qwen3-1.7B",
+  "gpu": "NVIDIA GeForce RTX 3060",
+  "results": {
+    "BF16": {
+      "eff_bpw_16k": 16.0,
+      "compression_16k": 1.0,
+      "k_sqnr_db": null,
+      "v_sqnr_db": null,
+      "kl": 0.0,
+      "top1": 100.0,
+      "ppl": 6.3071,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.2735,
+          "kl": 0.0,
+          "top1": 100.0
+        },
+        "code": {
+          "ppl": 1.9481,
+          "kl": 0.0,
+          "top1": 100.0
+        },
+        "th": {
+          "ppl": 5.534,
+          "kl": 0.0,
+          "top1": 100.0
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer to this",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 6.5
+    },
+    "FP8_E4M3": {
+      "eff_bpw_16k": 8.125,
+      "compression_16k": 1.97,
+      "k_sqnr_db": 37.71,
+      "v_sqnr_db": 31.84,
+      "kl": 0.00211,
+      "top1": 98.17,
+      "ppl": 6.3058,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.3067,
+          "kl": 0.002223,
+          "top1": 98.04
+        },
+        "code": {
+          "ppl": 1.9493,
+          "kl": 0.002144,
+          "top1": 98.83
+        },
+        "th": {
+          "ppl": 5.5189,
+          "kl": 0.001965,
+          "top1": 97.65
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.5
+    },
+    "INT8_g128": {
+      "eff_bpw_16k": 8.125,
+      "compression_16k": 1.97,
+      "k_sqnr_db": 33.13,
+      "v_sqnr_db": 42.82,
+      "kl": 0.003693,
+      "top1": 97.98,
+      "ppl": 6.2088,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.1812,
+          "kl": 0.002089,
+          "top1": 98.04
+        },
+        "code": {
+          "ppl": 1.8921,
+          "kl": 0.003942,
+          "top1": 98.83
+        },
+        "th": {
+          "ppl": 5.457,
+          "kl": 0.005048,
+          "top1": 97.06
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer to this",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.4
+    },
+    "NVFP4_b16": {
+      "eff_bpw_16k": 4.5,
+      "compression_16k": 3.56,
+      "k_sqnr_db": 23.07,
+      "v_sqnr_db": 20.49,
+      "kl": 0.053824,
+      "top1": 91.52,
+      "ppl": 6.611,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.8667,
+          "kl": 0.045807,
+          "top1": 90.61
+        },
+        "code": {
+          "ppl": 2.1626,
+          "kl": 0.07704,
+          "top1": 95.5
+        },
+        "th": {
+          "ppl": 5.5978,
+          "kl": 0.038625,
+          "top1": 88.45
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer is",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\n**Final Answer**",
+          "pass": true
+        }
+      ],
+      "sec": 7.8
+    },
+    "S4X_H16_G4": {
+      "eff_bpw_16k": 4.5,
+      "compression_16k": 3.56,
+      "k_sqnr_db": 21.97,
+      "v_sqnr_db": 20.63,
+      "kl": 0.043256,
+      "top1": 92.89,
+      "ppl": 6.3281,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 24.3427,
+          "kl": 0.048151,
+          "top1": 91.39
+        },
+        "code": {
+          "ppl": 1.8881,
+          "kl": 0.030427,
+          "top1": 97.06
+        },
+        "th": {
+          "ppl": 5.5135,
+          "kl": 0.051191,
+          "top1": 90.22
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer to the",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.9
+    },
+    "S4X_H16_G4_Sink": {
+      "eff_bpw_16k": 4.593,
+      "compression_16k": 3.48,
+      "k_sqnr_db": 21.97,
+      "v_sqnr_db": 20.63,
+      "kl": 0.011956,
+      "top1": 95.76,
+      "ppl": 6.3243,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.3792,
+          "kl": 0.013266,
+          "top1": 94.13
+        },
+        "code": {
+          "ppl": 1.9758,
+          "kl": 0.009918,
+          "top1": 98.04
+        },
+        "th": {
+          "ppl": 5.476,
+          "kl": 0.012683,
+          "top1": 95.11
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer is:",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.8
+    },
+    "S4X_H32_G4_Sink": {
+      "eff_bpw_16k": 4.593,
+      "compression_16k": 3.48,
+      "k_sqnr_db": 21.67,
+      "v_sqnr_db": 20.5,
+      "kl": 0.0196,
+      "top1": 95.11,
+      "ppl": 6.442,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.7744,
+          "kl": 0.016439,
+          "top1": 94.91
+        },
+        "code": {
+          "ppl": 2.0355,
+          "kl": 0.018193,
+          "top1": 97.46
+        },
+        "th": {
+          "ppl": 5.5244,
+          "kl": 0.024169,
+          "top1": 92.95
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer to this",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.7
+    },
+    "S4X_ChCtr_R128_G4": {
+      "eff_bpw_16k": 4.221,
+      "compression_16k": 3.79,
+      "k_sqnr_db": 28.64,
+      "v_sqnr_db": 20.3,
+      "kl": 0.005,
+      "top1": 97.39,
+      "ppl": 6.3167,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.3765,
+          "kl": 0.003731,
+          "top1": 97.65
+        },
+        "code": {
+          "ppl": 1.9362,
+          "kl": 0.001152,
+          "top1": 99.22
+        },
+        "th": {
+          "ppl": 5.5685,
+          "kl": 0.010117,
+          "top1": 95.3
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 8.1
+    },
+    "S4X_ChK_G4_V128": {
+      "eff_bpw_16k": 4.312,
+      "compression_16k": 3.71,
+      "k_sqnr_db": 29.46,
+      "v_sqnr_db": 20.3,
+      "kl": 2.03778,
+      "top1": 65.17,
+      "ppl": 61.6587,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 1164.5735,
+          "kl": 2.93485,
+          "top1": 57.14
+        },
+        "code": {
+          "ppl": 8.7638,
+          "kl": 1.549124,
+          "top1": 78.67
+        },
+        "th": {
+          "ppl": 22.968,
+          "kl": 1.629366,
+          "top1": 59.69
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\n[IMPORTANT SECRET ARCH",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\n[IMPORTANT SECRET ARCH",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\n[IMPORTANT SECRET ARCH",
+          "pass": true
+        }
+      ],
+      "sec": 7.4
+    },
+    "S4X_ChK_H64_G4_V128": {
+      "eff_bpw_16k": 4.312,
+      "compression_16k": 3.71,
+      "k_sqnr_db": 29.69,
+      "v_sqnr_db": 20.3,
+      "kl": 0.00786,
+      "top1": 97.65,
+      "ppl": 6.4121,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.9233,
+          "kl": 0.007168,
+          "top1": 96.67
+        },
+        "code": {
+          "ppl": 1.962,
+          "kl": 0.010844,
+          "top1": 98.24
+        },
+        "th": {
+          "ppl": 5.6166,
+          "kl": 0.005568,
+          "top1": 98.04
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer is",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.4
+    },
+    "S4X_ChK_H64_G4_Sink": {
+      "eff_bpw_16k": 4.407,
+      "compression_16k": 3.63,
+      "k_sqnr_db": 29.69,
+      "v_sqnr_db": 20.3,
+      "kl": 0.001553,
+      "top1": 98.56,
+      "ppl": 6.3284,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.3419,
+          "kl": 0.001952,
+          "top1": 99.02
+        },
+        "code": {
+          "ppl": 1.942,
+          "kl": 0.001007,
+          "top1": 99.61
+        },
+        "th": {
+          "ppl": 5.5909,
+          "kl": 0.001699,
+          "top1": 97.06
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer is",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.4
+    },
+    "S4X_ChK_H64_G5_V4_Sink": {
+      "eff_bpw_16k": 4.903,
+      "compression_16k": 3.26,
+      "k_sqnr_db": 35.45,
+      "v_sqnr_db": 20.3,
+      "kl": 0.000917,
+      "top1": 98.56,
+      "ppl": 6.3094,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.241,
+          "kl": 0.00119,
+          "top1": 98.43
+        },
+        "code": {
+          "ppl": 1.9468,
+          "kl": 0.000429,
+          "top1": 99.22
+        },
+        "th": {
+          "ppl": 5.5514,
+          "kl": 0.001133,
+          "top1": 98.04
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe answer to this",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.5
+    },
+    "S4X_H16_G5_V4_Sink": {
+      "eff_bpw_16k": 5.089,
+      "compression_16k": 3.14,
+      "k_sqnr_db": 26.27,
+      "v_sqnr_db": 20.63,
+      "kl": 0.01451,
+      "top1": 96.48,
+      "ppl": 6.3472,
+      "niah": "3/3",
+      "domains": {
+        "en": {
+          "ppl": 23.7179,
+          "kl": 0.009346,
+          "top1": 97.06
+        },
+        "code": {
+          "ppl": 1.9514,
+          "kl": 0.003759,
+          "top1": 98.24
+        },
+        "th": {
+          "ppl": 5.525,
+          "kl": 0.030424,
+          "top1": 94.13
+        }
+      },
+      "niah_details": [
+        {
+          "depth": 0.15,
+          "expected": "482917",
+          "output": "482917\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.5,
+          "expected": "739104",
+          "output": "739104\nThe exact 6",
+          "pass": true
+        },
+        {
+          "depth": 0.85,
+          "expected": "615829",
+          "output": "615829\nThe exact 6",
+          "pass": true
+        }
+      ],
+      "sec": 7.9
+    }
+  }
+}

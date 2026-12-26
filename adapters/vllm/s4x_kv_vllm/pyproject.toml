@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s4x-kv-vllm"
+version = "1.0.0"
+description = "S4X-KV v1 CUDA (sm_86) custom ops and vLLM V1 AttentionBackend adapter"
+readme = ""
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["s4x_kv_vllm*"]

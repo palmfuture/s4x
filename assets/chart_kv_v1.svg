@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="470" viewBox="0 0 780 470">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .sub { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .sec { font: 700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .lbl { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .lbl-hi { font: 700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #58a6ff; }
+      .val { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e6edf3; }
+      .val-hi { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #3fb950; }
+      .grid { stroke: #21262d; stroke-width: 1; }
+      .axis { font: 400 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+    </style>
+  </defs>
+
+  <rect width="780" height="470" rx="10" class="bg"/>
+  <text x="20" y="30" class="title">S4X-KV v1 — 4.41 bpw Quality vs 8-bit &amp; Real-Silicon Decode Speedup</text>
+  <text x="20" y="48" class="sub">Page-64 ChK+RHT-64+LM4 (K) &amp; RHT-128+LM4 (V) • 0 Viterbi • 0 SFU • 0 B Spill (CUDA sm_86 &amp; ROCm gfx1200)</text>
+
+  <!-- TOP CARD: QUALITY (Qwen3-1.7B, 3K->512 EN/Code/TH + 4K NIAH) -->
+  <rect x="16" y="62" width="748" height="196" rx="8" class="card"/>
+  <text x="30" y="84" class="sec">1. Long-Context Quality (Qwen3-1.7B BF16 Weights • 3K Prefill + 512 Eval • Top-1 Agreement ↑)</text>
+
+  <!-- Gridlines for 85%..100% mapped to x=220..580 (360px -> 24px per 1%) -->
+  <line x1="220" y1="96" x2="220" y2="236" class="grid"/>
+  <line x1="340" y1="96" x2="340" y2="236" class="grid"/>
+  <line x1="460" y1="96" x2="460" y2="236" class="grid"/>
+  <line x1="580" y1="96" x2="580" y2="236" class="grid"/>
+  <text x="220" y="250" text-anchor="middle" class="axis">85%</text>
+  <text x="340" y="250" text-anchor="middle" class="axis">90%</text>
+  <text x="460" y="250" text-anchor="middle" class="axis">95%</text>
+  <text x="580" y="250" text-anchor="middle" class="axis">100%</text>
+
+  <!-- Row 1: S4X-KV 4.41b (98.56%) -> (98.56-85)*24 = 325.4 -->
+  <text x="30" y="114" class="lbl-hi">S4X-KV v1 (4.41b, 3.63x)</text>
+  <rect x="220" y="101" width="325.4" height="18" rx="3" fill="#238636"/>
+  <text x="750" y="114" text-anchor="end" class="val-hi">98.56% • KL 0.00155</text>
+
+  <!-- Row 2: FP8 E4M3 (98.17%) -> (98.17-85)*24 = 316.1 -->
+  <text x="30" y="140" class="lbl">FP8 E4M3 (8.12b, 1.97x)</text>
+  <rect x="220" y="127" width="316.1" height="18" rx="3" fill="#388bfd"/>
+  <text x="750" y="140" text-anchor="end" class="val">98.17% • KL 0.00211</text>
+
+  <!-- Row 3: INT8 g128 (97.98%) -> (97.98-85)*24 = 311.5 -->
+  <text x="30" y="166" class="lbl">INT8 g128 (8.12b, 1.97x)</text>
+  <rect x="220" y="153" width="311.5" height="18" rx="3" fill="#6e7681"/>
+  <text x="750" y="166" text-anchor="end" class="val">97.98% • KL 0.00369</text>
+
+  <!-- Row 4: S4X-KV No Sink (97.65%) -> (97.65-85)*24 = 303.6 -->
+  <text x="30" y="192" class="lbl">S4X-KV No Sink (4.31b, 3.71x)</text>
+  <rect x="220" y="179" width="303.6" height="18" rx="3" fill="#2ea043" fill-opacity="0.72"/>
+  <text x="750" y="192" text-anchor="end" class="val">97.65% • KL 0.00786</text>
+
+  <!-- Row 5: NVFP4 b16 (91.52%) -> (91.52-85)*24 = 156.5 -->
+  <text x="30" y="218" class="lbl">NVFP4 b16 (4.50b, 3.56x)</text>
+  <rect x="220" y="205" width="156.5" height="18" rx="3" fill="#d29922"/>
+  <text x="750" y="218" text-anchor="end" class="val">91.52% • KL 0.05382</text>
+
+  <!-- BOTTOM CARD: REAL SILICON DECODE SPEEDUP (S4X-KV vs BF16, Hq=32 Hkv=8 D=128) -->
+  <rect x="16" y="270" width="748" height="184" rx="8" class="card"/>
+  <text x="30" y="292" class="sec">2. Real-Silicon Decode Speedup vs BF16 (H_q=32, H_kv=8, D=128)</text>
+
+  <!-- Legend -->
+  <rect x="492" y="281" width="10" height="10" rx="2" fill="#3fb950"/>
+  <text x="507" y="290" class="axis">RTX 3060 (sm_86)</text>
+  <rect x="620" y="281" width="10" height="10" rx="2" fill="#a371f7"/>
+  <text x="635" y="290" class="axis">RX 9060 XT (gfx1200)</text>
+
+  <!-- Gridlines 0x..4.0x mapped to x=180..580 (400px -> 100px per 1.0x) -->
+  <line x1="180" y1="304" x2="180" y2="432" class="grid"/>
+  <line x1="280" y1="304" x2="280" y2="432" class="grid"/>
+  <line x1="380" y1="304" x2="380" y2="432" class="grid"/>
+  <line x1="480" y1="304" x2="480" y2="432" class="grid"/>
+  <line x1="580" y1="304" x2="580" y2="432" class="grid"/>
+  <text x="180" y="446" text-anchor="middle" class="axis">0.0x</text>
+  <text x="280" y="446" text-anchor="middle" class="axis">1.0x (BF16)</text>
+  <text x="380" y="446" text-anchor="middle" class="axis">2.0x</text>
+  <text x="480" y="446" text-anchor="middle" class="axis">3.0x</text>
+  <text x="580" y="446" text-anchor="middle" class="axis">4.0x</text>
+
+  <!-- Group 1: bs=1, T=16K -->
+  <text x="30" y="324" class="lbl">bs=1, T=16,384</text>
+  <rect x="180" y="309" width="249" height="11" rx="2" fill="#3fb950"/>
+  <rect x="180" y="322" width="318" height="11" rx="2" fill="#a371f7"/>
+  <text x="750" y="324" text-anchor="end" class="val">2.49x (139µs) / 3.18x (87µs)</text>
+
+  <!-- Group 2: bs=1, T=32K -->
+  <text x="30" y="356" class="lbl">bs=1, T=32,768</text>
+  <rect x="180" y="341" width="259" height="11" rx="2" fill="#3fb950"/>
+  <rect x="180" y="354" width="318" height="11" rx="2" fill="#a371f7"/>
+  <text x="750" y="356" text-anchor="end" class="val">2.59x (255µs) / 3.18x (159µs)</text>
+
+  <!-- Group 3: bs=8, T=2K -->
+  <text x="30" y="388" class="lbl">bs=8, T=2,048</text>
+  <rect x="180" y="373" width="248" height="11" rx="2" fill="#3fb950"/>
+  <rect x="180" y="386" width="359" height="11" rx="2" fill="#a371f7"/>
+  <text x="750" y="388" text-anchor="end" class="val">2.48x (134µs) / 3.59x (77µs)</text>
+
+  <!-- Group 4: bs=8, T=32K -->
+  <text x="30" y="420" class="lbl">bs=8, T=32,768</text>
+  <rect x="180" y="405" width="269" height="11" rx="2" fill="#3fb950"/>
+  <rect x="180" y="418" width="318" height="11" rx="2" fill="#a371f7"/>
+  <text x="750" y="420" text-anchor="end" class="val">2.69x (1.95ms) / 3.18x (1.11ms)</text>
+</svg>

@@ -1,0 +1,146 @@
+{
+  "format": "s4x-kv-v1",
+  "backend": "rocm_gfx1200",
+  "device": "AMD Radeon RX 9060 XT",
+  "gcn_arch": "gfx1200",
+  "workgroup_processors": 16,
+  "compute_units": 32,
+  "config": {
+    "num_q_heads": 32,
+    "num_kv_heads": 8,
+    "head_dim": 128,
+    "page_tokens": 64,
+    "s4x_bytes_per_page_head": 8832,
+    "bf16_bytes_per_page_head": 32768,
+    "compression_ratio": 3.7101
+  },
+  "paged_decode": [
+    {
+      "batch_size": 1,
+      "seq_len": 2048,
+      "num_pages": 32,
+      "s4x_kv_us": 25.206,
+      "s4x_kv_gbps": 89.70,
+      "s4x_kv_skip_unrot_us": 25.050,
+      "s4x_kv_skip_unrot_gbps": 90.26,
+      "bf16_us": 56.932,
+      "bf16_gbps": 147.35,
+      "speedup_vs_bf16": 2.259,
+      "speedup_skip_unrot_vs_bf16": 2.273
+    },
+    {
+      "batch_size": 1,
+      "seq_len": 8192,
+      "num_pages": 128,
+      "s4x_kv_us": 54.993,
+      "s4x_kv_gbps": 164.46,
+      "s4x_kv_skip_unrot_us": 55.321,
+      "s4x_kv_skip_unrot_gbps": 163.48,
+      "bf16_us": 110.666,
+      "bf16_gbps": 303.20,
+      "speedup_vs_bf16": 2.012,
+      "speedup_skip_unrot_vs_bf16": 2.000
+    },
+    {
+      "batch_size": 1,
+      "seq_len": 16384,
+      "num_pages": 256,
+      "s4x_kv_us": 87.141,
+      "s4x_kv_gbps": 207.57,
+      "s4x_kv_skip_unrot_us": 87.340,
+      "s4x_kv_skip_unrot_gbps": 207.10,
+      "bf16_us": 277.106,
+      "bf16_gbps": 242.18,
+      "speedup_vs_bf16": 3.180,
+      "speedup_skip_unrot_vs_bf16": 3.173
+    },
+    {
+      "batch_size": 1,
+      "seq_len": 32768,
+      "num_pages": 512,
+      "s4x_kv_us": 158.699,
+      "s4x_kv_gbps": 227.95,
+      "s4x_kv_skip_unrot_us": 158.584,
+      "s4x_kv_skip_unrot_gbps": 228.12,
+      "bf16_us": 504.006,
+      "bf16_gbps": 266.30,
+      "speedup_vs_bf16": 3.176,
+      "speedup_skip_unrot_vs_bf16": 3.178
+    },
+    {
+      "batch_size": 8,
+      "seq_len": 2048,
+      "num_pages": 32,
+      "s4x_kv_us": 76.775,
+      "s4x_kv_gbps": 235.60,
+      "s4x_kv_skip_unrot_us": 76.574,
+      "s4x_kv_skip_unrot_gbps": 236.22,
+      "bf16_us": 275.508,
+      "bf16_gbps": 243.58,
+      "speedup_vs_bf16": 3.589,
+      "speedup_skip_unrot_vs_bf16": 3.598
+    },
+    {
+      "batch_size": 8,
+      "seq_len": 8192,
+      "num_pages": 128,
+      "s4x_kv_us": 277.326,
+      "s4x_kv_gbps": 260.89,
+      "s4x_kv_skip_unrot_us": 277.681,
+      "s4x_kv_skip_unrot_gbps": 260.56,
+      "bf16_us": 925.381,
+      "bf16_gbps": 290.08,
+      "speedup_vs_bf16": 3.337,
+      "speedup_skip_unrot_vs_bf16": 3.333
+    },
+    {
+      "batch_size": 8,
+      "seq_len": 16384,
+      "num_pages": 256,
+      "s4x_kv_us": 559.793,
+      "s4x_kv_gbps": 258.49,
+      "s4x_kv_skip_unrot_us": 560.333,
+      "s4x_kv_skip_unrot_gbps": 258.25,
+      "bf16_us": 1797.193,
+      "bf16_gbps": 298.73,
+      "speedup_vs_bf16": 3.210,
+      "speedup_skip_unrot_vs_bf16": 3.207
+    },
+    {
+      "batch_size": 8,
+      "seq_len": 32768,
+      "num_pages": 512,
+      "s4x_kv_us": 1106.305,
+      "s4x_kv_gbps": 261.60,
+      "s4x_kv_skip_unrot_us": 1105.798,
+      "s4x_kv_skip_unrot_gbps": 261.72,
+      "bf16_us": 3517.067,
+      "bf16_gbps": 305.29,
+      "speedup_vs_bf16": 3.179,
+      "speedup_skip_unrot_vs_bf16": 3.181
+    }
+  ],
+  "seal_page64": [
+    {
+      "num_pages": 1,
+      "bf16_us": 6.847,
+      "bf16_rw_gbps": 48.61,
+      "fp16_us": 6.917,
+      "fp16_rw_gbps": 48.11
+    },
+    {
+      "num_pages": 8,
+      "bf16_us": 24.962,
+      "bf16_rw_gbps": 106.66,
+      "fp16_us": 24.699,
+      "fp16_rw_gbps": 107.79
+    },
+    {
+      "num_pages": 64,
+      "bf16_us": 163.076,
+      "bf16_rw_gbps": 130.61,
+      "fp16_us": 166.416,
+      "fp16_rw_gbps": 127.99
+    }
+  ]
+}

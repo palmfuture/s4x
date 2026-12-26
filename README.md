@@ -1,8 +1,10 @@
-# S4X (`S4X-RPQ`)
+# S4X (`S4X-RPQ` Weights & `S4X-KV` Cache)
 
-**Stratified Random-Phase Vector Trellis Quantization & Zero-SFU GPU Inference Kernels**
+**Stratified Random-Phase Vector Trellis Quantization, 4-bit Rotated KV Cache & Zero-SFU GPU Inference Kernels**
 
-`S4X-RPQ` (`s4x-rpq-v1.1`) is a clean-room sub-4-bit LLM quantization format and inference kernel family designed to deliver **high-accuracy `2.5–4.0 bpw` compression** together with **fast, hardware-native `INT8` Tensor Core / WMMA execution** on consumer and workstation GPUs.
+`S4X` is a clean-room LLM compression and GPU kernel family combining:
+- **`S4X-RPQ` (`s4x-rpq-v1.1`):** Sub-4-bit (`2.5–4.0 bpw`) weight quantization with **0 SFU instructions** and hardware-native `INT8` Tensor Core / WMMA execution.
+- **`S4X-KV` (`s4x-kv-v1`):** Online **`4.41 bpw` (`3.63x` vs BF16)** Paged KV Cache compression that **beats `FP8` and `INT8` KV quality** (`KL 0.00155` vs `0.00211`, `Top-1 98.56%` vs `98.17%`) and runs **`2.3x – 3.6x` faster than `BF16` decode** on both NVIDIA and AMD GPUs, with adapters for **`vLLM V1`** and **`TensorFold`**.
 
 ---
 
@@ -68,33 +70,63 @@ Measured on real **AMD Radeon RX 9060 XT 16 GB (`gfx1200`, Wave32 `WMMA INT8`)**
 
 ---
 
+## `S4X-KV v1` — 4.41 bpw KV Cache Beating 8-bit (`FP8` / `INT8`)
+
+`S4X-KV v1` (`spec/KV_FORMAT.md`) compresses completed `64`-token pages with **zero Viterbi, zero SFU, and zero FP8/FP4 hardware dependencies**:
+- **Keys (`4.50 bpw`):** Per-channel mean centering (`k_mu`) + `RHT-64` along the 64-token page + 4-bit `N(0,1)` Gaussian Lloyd-Max. Decode uses **`R64^T` linearity** (`1` FWHT-64 per 64-token page instead of `D` transforms).
+- **Values (`4.125 bpw`):** Per-token `RHT-128` (`RHT-64` for `D=64`) + 4-bit Gaussian Lloyd-Max, with optional `v_skip_unrot=1` to feed `S4X-RPQ` `o_proj` directly without runtime unrotation.
+- **Engine Support:** Verified **`vLLM V1`** `AttentionBackend` (`block_size=64`, `torch.compile` + `CUDAGraph` `0.0` diff) and **`TensorFold`** Zig CUDA Driver + `sm_86`/`sm_120` PTX bindings (`zig test` 2/2 pass).
+
+<p align="center">
+  <img src="assets/chart_kv_v1.svg" alt="S4X-KV v1 Quality and Real-Silicon Decode Speedup" width="780" />
+</p>
+
+| Metric (`H_q=32, H_kv=8, D=128`, `BF16` Q/Out) | `RTX 3060` (`sm_86`) | `RX 9060 XT` (`gfx1200`) |
+|---|---|---|
+| **Verification (`--verify`)** | `42/42 PASS`, `0-bit` seal mismatch, `0 B` spill | `49/49 PASS`, `0-bit` seal mismatch, `0 B` scratch spill |
+| **Decode `bs=1, T=16K / 32K`** | **`139.0 µs` (`2.49x`)** / **`254.8 µs` (`2.59x`)** | **`87.1 µs` (`3.18x`)** / **`158.7 µs` (`3.18x`)** |
+| **Decode `bs=8, T=2K / 32K`** | **`133.8 µs` (`2.48x`)** / **`1.95 ms` (`2.69x`)** | **`76.8 µs` (`3.59x`)** / **`1.11 ms` (`3.18x`, `261.6 GB/s`)** |
+| **Write (`seal_page64`, `1` page = 64 tok)** | **`24.89 µs`** (`0.39 µs/tok`) | **`6.85 µs`** (`0.11 µs/tok`) |
+
+*(Full quality, NIAH 4K, and GPU latency tables: [`benchmarks/kv_cache_v1.md`](benchmarks/kv_cache_v1.md).)*
+
+---
+
 ## Repository Layout
 
 ```text
 s4x/
 ├── spec/
-│   ├── FORMAT.md                    # Normative S4X-RPQ v1.1 specification
-│   └── test_vectors_v1p1.json       # Deterministic bit-exact test vectors (2.5–4.0 bpw)
+│   ├── FORMAT.md                       # Normative S4X-RPQ v1.1 weight specification
+│   ├── KV_FORMAT.md                    # Normative S4X-KV v1 paged KV cache specification
+│   ├── test_vectors_v1p1.json          # Deterministic weight test vectors (2.5–4.0 bpw)
+│   └── kv_test_vectors_v1.json         # Deterministic KV page-64 test vectors (D=64/128/256)
 ├── reference/
-│   ├── s4x_ref_decoder_v1p1.h       # C99 reference decoder header
-│   ├── s4x_ref_decoder_v1p1.c       # C99 reference decoder + self-test
-│   └── s4x_ref_decoder_v1p1.py      # Zero-dependency Python reference verifier
+│   ├── s4x_ref_decoder_v1p1.{h,c,py}   # C99/Python weight reference decoder & verifier
+│   └── s4x_kv_ref_v1.{h,c,py}          # C99/Python KV reference encoder/decoder/decode oracle
 ├── kernels/
-│   ├── s4x_v1p1_common.h               # Shared backend-neutral C-ABI enums
+│   ├── s4x_v1p1_common.h               # Shared weight C-ABI enums
+│   ├── s4x_kv_v1_common.h              # Shared KV C-ABI constants & pool descriptor
 │   ├── cuda_sm86/
-│   │   ├── s4x_gemm_v1p1_sm86.h        # Standalone C-ABI header (Ampere)
-│   │   ├── s4x_gemm_v1p1_sm86.cu       # Ampere sm_86 Decode/Prefill + Fused RHT-128 kernels
-│   │   └── s4x_bench_v1p1_sm86.cu      # Bit-exact verifier & L2-flushed microbenchmark harness
+│   │   ├── s4x_gemm_v1p1_sm86.{h,cu}   # Ampere sm_86 Weight GEMV/GEMM + Fused RHT-128
+│   │   ├── s4x_bench_v1p1_sm86.cu      # 800-case verifier & L2-flushed benchmark
+│   │   ├── s4x_kv_v1_sm86.{h,cu}       # Ampere sm_86 S4X-KV seal & Split-KV paged decode (+PTX)
+│   │   └── s4x_kv_bench_v1_sm86.cu     # KV verifier & RTX 3060 benchmark
 │   └── rocm_gfx1200/
-│       ├── s4x_gemm_v1p1_gfx1200.h     # Standalone C-ABI header (RDNA 4)
-│       ├── s4x_gemm_v1p1_gfx1200.hip   # RDNA 4 gfx1200 Wave32 WMMA INT8 + Fused RHT-128 kernels
-│       └── s4x_bench_v1p1_gfx1200.hip  # Bit-exact verifier & hipBLASLt benchmark harness
+│       ├── s4x_gemm_v1p1_gfx1200.{h,hip} # RDNA 4 gfx1200 Wave32 WMMA INT8 Weight kernels
+│       ├── s4x_bench_v1p1_gfx1200.hip  # 800-case verifier & hipBLASLt benchmark
+│       ├── s4x_kv_v1_gfx1200.{h,hip}   # RDNA 4 gfx1200 Wave32 S4X-KV seal & Split-KV decode
+│       └── s4x_kv_bench_v1_gfx1200.hip # KV verifier & RX 9060 XT benchmark
+├── adapters/
+│   ├── vllm/s4x_kv_vllm/               # vLLM V1 AttentionBackend + PyTorch SymInt custom ops
+│   └── tensorfold/                     # TensorFold Zig CUDA Driver + C-ABI FFI bindings
 ├── benchmarks/
-│   ├── rtx3060_120w_sm86.md            # Full RTX 3060 120 W & Gemma-4 quality report
-│   ├── rx9060xt_gfx1200.md             # Full AMD RX 9060 XT RDNA 4 benchmark report
-│   └── data/                           # Raw benchmark JSON, PTX/ISA audits, and verification logs
+│   ├── rtx3060_120w_sm86.md            # Full RTX 3060 120 W weight & Gemma-4 quality report
+│   ├── rx9060xt_gfx1200.md             # Full AMD RX 9060 XT RDNA 4 weight benchmark report
+│   ├── kv_cache_v1.md                  # Full S4X-KV v1 quality & CUDA/ROCm speed report
+│   └── data/                           # Raw JSON measurements, PTX/ISA audits & logs
 ├── Makefile
-├── LICENSE                          # Apache License 2.0
+├── LICENSE                             # Apache License 2.0
 └── NOTICE
 ```
 
@@ -108,17 +140,20 @@ make test
 ```
 Compiles `reference/s4x_ref_decoder_v1p1.c`, verifies `0`-bit mismatch against `reference/s4x_ref_decoder_v1p1.py`, and checks all SHA-256 / FNV-1a hashes against `spec/test_vectors_v1p1.json`.
 
-### 2. Build & Verify NVIDIA Ampere (`sm_86`) Kernels
+### 2. Build & Verify NVIDIA Ampere (`sm_86`) Weight & KV Kernels
 ```bash
 make verify-sm86
+make verify-kv-sm86
+make ptx-kv-sm86   # TensorFold PTX export (or make ptx-kv-sm120)
 ```
-Builds `build/libs4x_gemm_v1p1_sm86.so` and `build/s4x_bench_v1p1_sm86`, prints `--ptxas-options=-v` register/spill/SMEM stats, and runs bit-exact verification across all 4 bitrates (`2.5 / 3.0 / 3.5 / 4.0 bpw`).
+Builds `libs4x_gemm_v1p1_sm86.so` / `libs4x_kv_v1_sm86.so` and runs full verification (`800/800` weight + `42/42` KV checks, `0 B` spill).
 
-### 3. Build & Verify AMD RDNA 4 (`gfx1200`) Kernels
+### 3. Build & Verify AMD RDNA 4 (`gfx1200`) Weight & KV Kernels
 ```bash
 make verify-gfx1200
+make verify-kv-gfx1200
 ```
-Builds `build/libs4x_gemm_v1p1_gfx1200.so` and `build/s4x_bench_v1p1_gfx1200` via `hipcc --offload-arch=gfx1200`, audits register/scratch/LDS usage, and runs `144/144` bit-exact verification across all 4 bitrates.
+Builds `libs4x_gemm_v1p1_gfx1200.so` / `libs4x_kv_v1_gfx1200.so` via `hipcc --offload-arch=gfx1200` and runs full verification (`800/800` weight + `49/49` KV checks, `0 B` scratch spill).
 
 ---
 
@@ -127,8 +162,9 @@ Builds `build/libs4x_gemm_v1p1_gfx1200.so` and `build/s4x_bench_v1p1_gfx1200` vi
 - [x] `S4X-RPQ v1.1` normative spec, C99/Python reference decoders, deterministic test vectors
 - [x] NVIDIA Ampere (`sm_86`) `0`-spill CUDA GEMV/GEMM kernels + Fused RHT-128 epilogue
 - [x] AMD RDNA 4 (`gfx1200`) `0`-spill Wave32 `WMMA INT8` HIP kernels (`kernels/rocm_gfx1200/`)
+- [x] `S4X-KV v1` (`4.41 bpw`) KV cache spec, CUDA `sm_86` + ROCm `gfx1200` kernels, `vLLM V1` & `TensorFold` adapters
 - [ ] Standalone `v1.1` CUDA Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
-- [ ] `vLLM` custom quantization op integration (`CUDA` & `ROCm`) + MoE fused kernel
+- [ ] `S4X-RPQ` `vLLM` weight plugin (`CUDA` & `ROCm`) + MoE fused kernel (`s4x_fused_moe_sm86`)
 
 ---
 

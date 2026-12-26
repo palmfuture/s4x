@@ -1,0 +1,587 @@
+s4x_spec/s4x_gemm_v1p1_sm86.cu(1244): warning #177-D: variable "d_tbl1024" was declared but never referenced
+      const int8_t *d_tbl1024 = tbls->d_tbl_1024;
+                    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 180 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 102.388 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 196 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 115.574 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 198 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 365.362 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 78.953 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 199.170 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 59.193 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 34.809 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 25.531 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 17.950 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 180 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 94.507 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 190 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 109.342 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 190 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 359.983 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 81.118 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 199.486 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 61.157 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 37.882 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 27.394 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 19.308 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 177 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 80.783 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 195 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 110.629 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 197 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 338.593 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 71.313 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 182.077 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 76 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 45.752 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 33.238 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 24.035 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 17.080 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi1ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 177 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 73.668 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 197 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 97.307 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 195 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 334.983 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 67.444 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi1ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 178.636 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi1ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 76 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 45.662 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 34.016 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 24.813 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi1ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 17.289 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 92.133 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 345.397 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 92.850 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 105.554 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 180 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 347.670 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 95 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 79.286 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 103 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 191.512 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 55.416 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 28.576 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 22.731 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 18.376 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 94.901 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 119 registers, used 1 barriers, 428 bytes cmem[0], 28 bytes cmem[2]
+ptxas info    : Compile time = 320.352 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 93.203 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 176 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 107.175 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 183 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 362.208 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 87.098 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 107 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 198.403 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 55.196 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 29.363 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 22.709 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 17.119 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 73.193 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 297.829 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 71.804 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 93.352 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 320.993 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 70.697 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 180.552 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 43.466 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 27.801 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 21.648 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 16.554 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 70.311 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 117 registers, used 1 barriers, 428 bytes cmem[0], 28 bytes cmem[2]
+ptxas info    : Compile time = 319.742 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 76.927 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 96.751 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 331.218 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 93 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 71.572 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb0ELb1EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 101 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 179.634 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb0ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 90 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 43.302 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 28.803 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 22.251 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb0EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 16.585 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 115 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 66.902 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 115 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 67.142 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 78.922 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 95 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 67.219 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi3ELi1024ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 50.233 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 30.134 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 22.762 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi3ELi1024ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 2048 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 16.401 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 115 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 67.199 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 115 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 67.805 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi128ELi128ELi64ELi32ELi8ELi1ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 176 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 84.793 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 72.047 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi3ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 50.997 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 30.781 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 23.278 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi3ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 1 barriers, 1152 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 16.949 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 112 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 54.172 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 112 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 56.941 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 74.467 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 61.899 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi4ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 41.267 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 57 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 31.232 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 23.908 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi4ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 17.249 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi128ELi64ELi32ELi16ELi1ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 112 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 54.494 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi256ELi64ELi64ELi32ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 112 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 52.333 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi128ELi128ELi64ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 69.774 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi128ELi32ELi32ELi8ELi2ELb0ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 93 registers, used 1 barriers, 428 bytes cmem[0]
+ptxas info    : Compile time = 57.143 ms
+ptxas info    : Compiling entry function '_Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii' for 'sm_86'
+ptxas info    : Function properties for _Z29s4x_v1p1_prefill_turbo_kernelILi2ELi2ELi256ELi64ELi64ELi32ELi16ELi8ELi2ELb1ELi0ELb1ELb0EEvPKaPKfPKhS3_S1_S1_PK6__halfPviii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 90 registers, used 1 barriers, 428 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 37.820 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi8ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 28.667 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi4ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 22.102 ms
+ptxas info    : Compiling entry function '_Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii' for 'sm_86'
+ptxas info    : Function properties for _Z27s4x_v1p1_decode_gemv_kernelILi2ELi2ELi256ELi1ELi0ELb1EEvPKaPKfPKhS3_PKtS1_PvPfiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 256 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 15.708 ms
+ptxas info    : Compiling entry function '_Z32s4x_v1p1_rht128_unrot_f16_kernelPK6__halfPKaS1_PS_ii' for 'sm_86'
+ptxas info    : Function properties for _Z32s4x_v1p1_rht128_unrot_f16_kernelPK6__halfPKaS1_PS_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 7.097 ms
+ptxas info    : Compiling entry function '_Z32s4x_v1p1_rht128_quant_tok_kernelPK6__halfPKaPaPfii' for 'sm_86'
+ptxas info    : Function properties for _Z32s4x_v1p1_rht128_quant_tok_kernelPK6__halfPKaPaPfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 32 bytes smem, 392 bytes cmem[0]
+ptxas info    : Compile time = 26.033 ms
+ptxas info    : Compiling entry function '_Z33s4x_v1p1_rht128_quant_b128_kernelPK6__halfPKaPaPfii' for 'sm_86'
+ptxas info    : Function properties for _Z33s4x_v1p1_rht128_quant_b128_kernelPK6__halfPKaPaPfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 16.380 ms
+ptxas info    : Compiling entry function '_Z33s4x_v1p1_decode_reduce_f16_kernelPKfPKaPK6__halfPS3_iii' for 'sm_86'
+ptxas info    : Function properties for _Z33s4x_v1p1_decode_reduce_f16_kernelPKfPKaPK6__halfPS3_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 26.940 ms

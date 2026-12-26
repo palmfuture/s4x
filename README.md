@@ -1,0 +1,93 @@
+# S4X (`S4X-RPQ`)
+
+**Stratified Random-Phase Vector Trellis Quantization & Zero-SFU GPU Inference Kernels**
+
+`S4X-RPQ` (`s4x-rpq-v1.1`) is a clean-room sub-4-bit LLM quantization format and inference kernel family designed to deliver **high-accuracy `2.5–4.0 bpw` compression** together with **fast, hardware-native `INT8` Tensor Core / WMMA execution** on consumer and workstation GPUs.
+
+---
+
+## Highlights
+
+- **Zero SFU Instructions:** Both the Viterbi quantizer and GPU inference decoder use `0` Special Function Unit ops (`logf`, `expf`, `sqrtf`, `fdiv`). All Gaussian quantile mappings use compact precomputed symmetric `int8` tables (`256 B` for `2.5–3.5 bpw`, `1,024 B` for `4.0 bpw`).
+- **4D Tail-Biting Vector Trellis (`V = 4`, `L = 14`, `0`-bit tail overhead):** Each 1,024-weight (`16 × 64`) strip supports `O(1)` parallel warp decoding via a single-multiply SHA-256 fractional sqrt-prime mixer (`H1`) and coalesced `uint4` loads.
+- **Two-Sided Orthogonal Rotation (`RHT-128`) with Fused Epilogue:** Input rotation + dynamic `INT8` quantization (`a8_tok` / `a8_b128`) and in-register output unrotation cut end-to-end rotation overhead to **`+1.3% – 5.7%`** on large GEMMs.
+- **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), Blackwell (`sm_121`), and AMD RDNA 4 (`gfx1200`) from the same quantized weights.
+- **Standalone C-ABI Kernel Library:** `libs4x_gemm_v1p1_sm86.so` has zero framework dependencies and wraps cleanly into `vLLM`, `SGLang`, `1CatRT`, or custom C++/Rust runtimes.
+
+---
+
+## Verified Silicon Performance (`RTX 3060 sm_86`, 120 W Cap)
+
+Measured on **high-entropy random payloads** with **16 MiB L2 flush**, `0` INT32 mismatch across `144/144` test configs, and **`0 B` register spill** across `116/116` compiled kernels (see [`benchmarks/rtx3060_120w_sm86.md`](benchmarks/rtx3060_120w_sm86.md)):
+
+| Bitrate (`12B_TP1_up 15360×3840`) | Decode `M = 1` GEMM (E2E) | vs `cuBLAS FP16` | Prefill `M = 2048` GEMM | Prefill E2E `%OH` | Prefill vs `FP16` / `Marlin W4A16` |
+|---|---:|---:|---:|---:|---|
+| **`2.5 bpw`** (`rpq_2p5`) | **`104.8 µs`** (`112.7 µs`) | **`3.41x`** | **`57.82 TOPS`** | `+11.7%` | **`1.15x`** / **`1.52x`** |
+| **`3.0 bpw`** (`rpq_3p0`) | **`109.6 µs`** (`115.8 µs`) | **`3.26x`** | **`59.99 TOPS`** | **`+2.5%`** | **`1.19x`** / **`1.57x`** |
+| **`3.5 bpw`** (`rpq_3p5`) | **`116.3 µs`** (`125.0 µs`) | **`3.07x`** | **`55.11 TOPS`** | `+11.4%` | **`1.10x`** / **`1.45x`** |
+| **`4.0 bpw`** (`rpq_4p0`) | **`149.5 µs`** (`158.1 µs`) | **`2.39x`** | **`55.69 TOPS`** | **`+1.3%`** | **`1.11x`** / **`1.46x`** |
+
+---
+
+## Repository Layout
+
+```text
+s4x/
+├── spec/
+│   ├── FORMAT.md                    # Normative S4X-RPQ v1.1 specification
+│   └── test_vectors_v1p1.json       # Deterministic bit-exact test vectors (2.5–4.0 bpw)
+├── reference/
+│   ├── s4x_ref_decoder_v1p1.h       # C99 reference decoder header
+│   ├── s4x_ref_decoder_v1p1.c       # C99 reference decoder + self-test
+│   └── s4x_ref_decoder_v1p1.py      # Zero-dependency Python reference verifier
+├── kernels/
+│   └── cuda_sm86/
+│       ├── s4x_gemm_v1p1_sm86.h     # Standalone C-ABI header
+│       ├── s4x_gemm_v1p1_sm86.cu    # Ampere sm_86 Decode/Prefill + Fused RHT-128 kernels
+│       └── s4x_bench_v1p1_sm86.cu   # Bit-exact verifier & L2-flushed microbenchmark harness
+├── benchmarks/
+│   ├── rtx3060_120w_sm86.md         # Full RTX 3060 120 W & Gemma-4 quality report
+│   └── data/                        # Raw benchmark JSON, PTX audit, and verification logs
+├── Makefile
+├── LICENSE                          # Apache License 2.0
+└── NOTICE
+```
+
+---
+
+## Quickstart
+
+### 1. Verify C99 & Python Reference Decoders (macOS / Linux, no GPU required)
+```bash
+make test
+```
+Compiles `reference/s4x_ref_decoder_v1p1.c`, verifies `0`-bit mismatch against `reference/s4x_ref_decoder_v1p1.py`, and checks all SHA-256 / FNV-1a hashes against `spec/test_vectors_v1p1.json`.
+
+### 2. Build & Verify NVIDIA Ampere (`sm_86`) Kernels
+```bash
+make verify-sm86
+```
+Builds `build/libs4x_gemm_v1p1_sm86.so` and `build/s4x_bench_v1p1_sm86`, prints `--ptxas-options=-v` register/spill/SMEM stats, and runs bit-exact verification across all 4 bitrates (`2.5 / 3.0 / 3.5 / 4.0 bpw`).
+
+---
+
+## Roadmap
+
+- [x] `S4X-RPQ v1.1` normative spec, C99/Python reference decoders, deterministic test vectors
+- [x] NVIDIA Ampere (`sm_86`) `0`-spill CUDA GEMV/GEMM kernels + Fused RHT-128 epilogue
+- [ ] AMD RDNA 4 (`gfx1200`) Wave32 `WMMA INT8` HIP kernels (`kernels/rocm_gfx1200/`)
+- [ ] Standalone `v1.1` CUDA Viterbi quantizer & `256 B`-aligned `.safetensors` exporter (`quantizer/`)
+- [ ] `vLLM` custom quantization op integration (`CUDA` & `ROCm`) + MoE fused kernel
+
+---
+
+## Theoretical References
+
+- Marcellin, M. W., & Fischer, T. R. (1990). *Trellis Coded Quantization of Memoryless and Gauss-Markov Sources*. IEEE Transactions on Communications.
+- Cranley, R., & Patterson, T. N. L. (1976). *Randomization of Number Theoretic Methods for Multiple Integration*. SIAM Journal on Numerical Analysis.
+- Tseng, A., et al. (2024). *QuIP#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks* / *QTIP: Quantization with Trellises and Incoherence Processing*.
+- FIPS PUB 180-4 (SHA-256 fractional square-root prime constants).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

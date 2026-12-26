@@ -1,0 +1,8 @@
+GPU[0]: NVIDIA GeForce RTX 3060 (SM 8.6, 28 SMs, L2=2.2 MiB, SMEM/SM=100 KiB)
+=== Gate 2b.1: Bit-Exactness Verification (CUDA sm_86 v1.1 vs C99 Reference) ===
+  [PASS] 2.5b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=0.00e+00 | Fused-RHT128 max_err=2.44e-04
+  [PASS] 3.0b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=4.77e-07 | Fused-RHT128 max_err=1.22e-04
+  [PASS] 3.5b (n_bins= 256): 36 INT32 configs -> 0 mismatches | FP16 err=1.53e-05 | Fused-RHT128 max_err=1.22e-04
+  [PASS] 4.0b (n_bins=1024): 36 INT32 configs -> 0 mismatches | FP16 err=0.00e+00 | Fused-RHT128 max_err=1.22e-04
+  [PASS] Fused RHT-128 (a8_tok ) round-trip SQNR = 42.31 dB
+  [PASS] Fused RHT-128 (a8_b128) round-trip SQNR = 43.76 dB

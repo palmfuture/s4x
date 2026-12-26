@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+*.o
+*.so
+*.a
+*.dylib
+*.out
+build/
+dist/
+*.egg-info/
+.DS_Store
+s4x_v1p1_ref_test
+s4x_bench_v1p1_sm86
+*.safetensors
+*.bin
+*.pt

@@ -1,4 +1,7 @@
 /*
+ * Copyright 2026 palmfuture labs / S4X Authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * S4X-RPQ v1.1 High-Performance Inference GEMM/GEMV Kernels for NVIDIA Ampere (sm_86)
  * Normative v1.1 Specification:
  *   - V = 4, L = 14, H1 (1-mul SHA-256 sqrt-prime hash)
@@ -2216,20 +2219,28 @@ static cudaError_t dispatch_v1p1_impl(
 
     int mode = force_mode;
     if (mode == 0) {
-        if (M <= 4) {
+        if (M <= 1) {
             mode = 1;
+        } else if (M <= 4) {
+            // For skinny N <= 512 (e.g. Muse-Glimmer K/V 128x6656, 256x6656), Mode 8 TC Split-K
+            // beats Mode 1 by ~1.5-2.0x; for wide N, Mode 1 GEMV has lower overhead at M <= 4.
+            mode = (N <= 512) ? 8 : 1;
         } else if (M <= 32) {
-            // sm_86 Small-Batch Multi-M TC Split-K (BM=16, BN=64, 4W) for M=2..32!
+            // sm_86 Small-Batch Multi-M TC Split-K (BM=16, BN=64, 4W) for M=5..32!
             mode = 8;
         } else if (M <= 64) {
-            mode = (N % 128 == 0) ? 3 : 2;
+            mode = (N <= 512 || (N % 128 != 0)) ? 2 : 3;
         } else if (M >= 256 && (ACT_MODE == 0 || OUT_S32)) {
-            // Mode 6 (256x128 16W) maximizes weight reuse; for tall-K small-N (N<=4096, K>=8192, M<=512),
-            // Mode 5 (256x64 8W) doubles CTAs (128 vs 64) on 48 SMs for +20% prefill speedup!
-            if (N % 128 == 0 && !(N <= 4096 && K >= 8192 && M <= 512)) mode = 6;
-            else mode = 5;
+            if (N <= 512) {
+                if (M <= 512) mode = 2;
+                else mode = (N <= 128) ? 4 : 6;
+            } else if (N % 128 == 0 && !(N <= 4096 && K >= 8192 && M <= 512)) {
+                mode = 6;
+            } else {
+                mode = 5;
+            }
         } else {
-            mode = (N % 128 == 0) ? 4 : 5;
+            mode = (N <= 512) ? 2 : ((N % 128 == 0) ? 4 : 5);
         }
     }
     if constexpr (ACT_MODE >= 1 && !OUT_S32) {
@@ -2255,15 +2266,29 @@ static cudaError_t dispatch_v1p1_impl(
         int sk = split_k;
         if (sk <= 0) {
             int n_ctas = (N + 31) / 32;
-            // Target clean multiples of 48 SMs (384 = 8*48 or 576 = 12*48) while keeping sk compact
-            // Empirically optimal 28-SM RTX 3060 Split-K (verified across 1K..12K shapes)
-            if (n_ctas <= 32) sk = 8;
-            else if (n_ctas <= 128) sk = (M >= 4 && K >= 8192) ? 8 : 6;
-            else sk = 6;
-            if (sk > max_sk) sk = max_sk;
-            if constexpr (!OUT_S32) {
-                if (d_ws == nullptr) sk = 1;
+            // Empirically optimal 28-SM RTX 3060 Split-K (verified across 128..19968 shapes)
+            if (n_ctas <= 16) {
+                sk = (224 + n_ctas - 1) / n_ctas;
+                if (sk > 24) sk = 24;
+            } else if (K >= 16384) {
+                sk = 16;
+            } else if (n_ctas <= 32) {
+                sk = 8;
+            } else if (n_ctas <= 128) {
+                sk = (M >= 4 && K >= 8192) ? 8 : 6;
+            } else {
+                sk = (M >= 4 && K <= 6656) ? 4 : 6;
             }
+            if constexpr (!OUT_S32) {
+                if (d_ws == nullptr) {
+                    sk = 1;
+                } else {
+                    int max_ws_sk = (M > 0) ? (64 / M) : 1;
+                    if (max_ws_sk < 1) max_ws_sk = 1;
+                    if (sk > max_ws_sk) sk = max_ws_sk;
+                }
+            }
+            if (sk > max_sk) sk = max_sk;
         } else if (sk > max_sk) {
             sk = max_sk;
         }
@@ -2322,13 +2347,17 @@ static cudaError_t dispatch_v1p1_impl(
         int sk = split_k;
         if (sk <= 0) {
             if (d_ws != nullptr && !OUT_S32) {
-                if (base_ctas >= 168) sk = 1;      // >= 6*28 SMs already saturated
-                else if (base_ctas >= 64) sk = (K >= 8192) ? 4 : 2; // 128..256 CTAs = 4.6..9*28 SMs
-                else {
-                    sk = (112 + base_ctas - 1) / base_ctas;         // 112 = 4*28 SMs
-                    if (sk < 1) sk = 1;
-                    if (sk > 8) sk = 8;
+                if (base_ctas <= 16) {
+                    sk = (112 + base_ctas - 1) / base_ctas;
+                    if (sk > 16) sk = 16;
+                } else if (K >= 16384) {
+                    sk = 8;
+                } else if (base_ctas <= 168) {
+                    sk = (K >= 6144 && M <= 8) ? 6 : 4;
+                } else {
+                    sk = (K >= 4096) ? 4 : 2;
                 }
+                if (sk < 1) sk = 1;
                 // Strictly obey the C-ABI decode workspace contract: sk * M <= 64 (8 * 8 * N floats).
                 int max_ws_sk = (M > 0) ? (64 / M) : 1;
                 if (max_ws_sk < 1) max_ws_sk = 1;
@@ -2695,13 +2724,25 @@ static cudaError_t dispatch_v1p1_bf16_decode_impl(
     if (max_sk < 1) max_sk = 1;
     const int k_tiles_h = K >> 6;
 
-    if (M <= 4) {
+    if (M <= 1 || (M <= 4 && N > 512)) {
         int n_ctas = (N + 31) / 32;
         int sk = split_k;
         if (sk <= 0) {
-            if (n_ctas <= 32) sk = 8;
-            else if (n_ctas <= 128) sk = (M >= 4 && K >= 8192) ? 8 : 6;
-            else sk = 6;
+            if (n_ctas <= 16) {
+                sk = (224 + n_ctas - 1) / n_ctas;
+                if (sk > 24) sk = 24;
+            } else if (K >= 16384) {
+                sk = 16;
+            } else if (n_ctas <= 32) {
+                sk = 8;
+            } else if (n_ctas <= 128) {
+                sk = (M >= 4 && K >= 8192) ? 8 : 6;
+            } else {
+                sk = (M >= 4 && K <= 6656) ? 4 : 6;
+            }
+            int max_ws_sk = (M > 0) ? (64 / M) : 1;
+            if (max_ws_sk < 1) max_ws_sk = 1;
+            if (sk > max_ws_sk) sk = max_ws_sk;
         }
         if (sk > max_sk) sk = max_sk;
         const int kt_per_split_h = (ACT_MODE == 1)
@@ -2733,13 +2774,17 @@ static cudaError_t dispatch_v1p1_bf16_decode_impl(
         int base_ctas = n_ctas * m_ctas;
         int sk = split_k;
         if (sk <= 0) {
-            if (base_ctas >= 168) sk = 1;
-            else if (base_ctas >= 64) sk = (K >= 8192) ? 4 : 2;
-            else {
+            if (base_ctas <= 16) {
                 sk = (112 + base_ctas - 1) / base_ctas;
-                if (sk < 1) sk = 1;
-                if (sk > 8) sk = 8;
+                if (sk > 16) sk = 16;
+            } else if (K >= 16384) {
+                sk = 8;
+            } else if (base_ctas <= 168) {
+                sk = (K >= 6144 && M <= 8) ? 6 : 4;
+            } else {
+                sk = (K >= 4096) ? 4 : 2;
             }
+            if (sk < 1) sk = 1;
             int max_ws_sk = 64 / M;
             if (max_ws_sk < 1) max_ws_sk = 1;
             if (sk > max_ws_sk) sk = max_ws_sk;

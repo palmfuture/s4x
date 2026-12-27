@@ -47,9 +47,23 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-import numpy as np
-import torch
-import torch.nn.functional as F
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
+try:
+    import torch
+    import torch.nn.functional as F
+    _no_grad = torch.no_grad
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
+
+    def _no_grad():  # type: ignore[misc]
+        def _dec(fn):
+            return fn
+        return _dec
 
 SUITE_VERSION = "palmfuture-labs-eval-v1.0"
 
@@ -86,9 +100,15 @@ def mmlu_super_category(subject: str) -> str:
 
 def sha256_tokens(chunks: Sequence[Sequence[int]]) -> str:
     h = hashlib.sha256()
-    for ch in chunks:
-        arr = np.asarray(ch, dtype=np.int32)
-        h.update(arr.tobytes())
+    if np is not None:
+        for ch in chunks:
+            arr = np.asarray(ch, dtype=np.int32)
+            h.update(arr.tobytes())
+    else:
+        import struct
+        for ch in chunks:
+            if ch:
+                h.update(struct.pack(f"<{len(ch)}i", *(int(x) for x in ch)))
     return h.hexdigest()
 
 
@@ -103,15 +123,30 @@ def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> Tuple[float, floa
 
 
 def bootstrap_ci(values: Sequence[float], n_boot: int = 1000, seed: int = 20261227) -> Tuple[float, float]:
-    arr = np.asarray(values, dtype=np.float64)
-    if arr.size <= 1:
-        v = float(arr[0]) if arr.size == 1 else 0.0
+    vals = [float(v) for v in values]
+    n = len(vals)
+    if n <= 1:
+        v = vals[0] if n == 1 else 0.0
         return (v, v)
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
-    means = arr[idx].mean(axis=1)
-    lo, hi = np.percentile(means, [2.5, 97.5])
-    return (float(lo), float(hi))
+    if np is not None:
+        arr = np.asarray(vals, dtype=np.float64)
+        rng = np.random.default_rng(seed)
+        idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
+        means = arr[idx].mean(axis=1)
+        lo, hi = np.percentile(means, [2.5, 97.5])
+        return (float(lo), float(hi))
+    rng_py = random.Random(seed)
+    means_py = sorted(
+        sum(vals[rng_py.randrange(n)] for _ in range(n)) / n
+        for _ in range(n_boot)
+    )
+    def _pct(p: float) -> float:
+        pos = p * (len(means_py) - 1)
+        lo_i = int(math.floor(pos))
+        hi_i = int(math.ceil(pos))
+        frac = pos - lo_i
+        return means_py[lo_i] * (1.0 - frac) + means_py[hi_i] * frac
+    return (_pct(0.025), _pct(0.975))
 
 
 def mcnemar_exact_p(ref_correct: Sequence[int], cand_correct: Sequence[int]) -> Dict[str, Any]:
@@ -241,7 +276,7 @@ def build_multidomain_64k_chunks(
 # Suite 1 & 2: Exact Full-Vocab FP32 Logit Fidelity (PPL, KL, Top-1, Top-5)
 # ==============================================================================
 
-@torch.no_grad()
+@_no_grad()
 def evaluate_logit_suite(
     model,
     chunks: List[List[int]],
@@ -418,7 +453,7 @@ def evaluate_logit_suite(
 # Suite 3-6: Batched Loglikelihood Multiple-Choice Tasks (Full Official Splits)
 # ==============================================================================
 
-@torch.no_grad()
+@_no_grad()
 def score_mc_single_token(
     model,
     tokenizer,
@@ -427,12 +462,14 @@ def score_mc_single_token(
     choice_letters: Sequence[str] = ("A", "B", "C", "D"),
     batch_size: int = 16,
     max_len: int = 1024,
-    device: torch.device = torch.device("cuda"),
+    device: Optional[Any] = None,
 ) -> List[int]:
     """
     Fast, exact single-forward multiple-choice scoring (0-shot):
     For each prompt, compares max(logit(" X"), logit("X")) for X in choice_letters.
     """
+    if device is None:
+        device = torch.device("cuda")
     cand_ids_per_choice: List[List[int]] = []
     for ch in choice_letters:
         ids = set()
@@ -493,7 +530,7 @@ def score_mc_single_token(
     return correct
 
 
-@torch.no_grad()
+@_no_grad()
 def score_continuation_ll(
     model,
     tokenizer,
@@ -503,12 +540,14 @@ def score_continuation_ll(
     length_norm: bool = True,
     batch_size: int = 16,
     max_len: int = 1024,
-    device: torch.device = torch.device("cuda"),
+    device: Optional[Any] = None,
 ) -> List[int]:
     """
     Exact log-likelihood continuation scoring (matches EleutherAI lm-evaluation-harness
     acc / acc_norm for ARC-Challenge and WinoGrande).
     """
+    if device is None:
+        device = torch.device("cuda")
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     flat_items: List[Tuple[int, int, List[int], int, int]] = []  # (q_idx, c_idx, full_ids, ctx_len, char_len)
     for qi, (ctx, choices) in enumerate(zip(contexts, choices_list)):
@@ -745,7 +784,7 @@ def _extract_python_completion(prompt: str, generated: str, entry_point: str) ->
     return prompt + body
 
 
-@torch.no_grad()
+@_no_grad()
 def run_humaneval(
     model,
     tokenizer,
@@ -829,15 +868,15 @@ def run_humaneval(
 
 
 def _extract_gsm8k_number(text: str) -> Optional[str]:
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    m = re.search(r"####\s*(-?[\d,]+(?:\.\d+)?)", text)
+    text = _strip_reasoning_blocks(text)
+    m = re.search(r"####\s*\$?\s*(-?[\d,]+(?:\.\d+)?)", text)
     if m:
         return m.group(1).replace(",", "").strip()
     nums = re.findall(r"-?[\d,]+(?:\.\d+)?", text)
     return nums[-1].replace(",", "").strip() if nums else None
 
 
-@torch.no_grad()
+@_no_grad()
 def run_gsm8k(
     model,
     tokenizer,

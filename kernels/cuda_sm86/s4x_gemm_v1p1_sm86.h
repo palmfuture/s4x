@@ -1,14 +1,17 @@
 /*
+ * Copyright 2026 palmfuture labs / S4X Authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * S4X-RPQ v1.1 Inference GEMM/GEMV Header for NVIDIA Ampere (sm_86)
  * Normative v1.1 Specification:
  *   - V = 4, L = 14, H1 (1-mul SHA-256 sqrt-prime hash)
  *   - n_bins = 256  (256 B on-chip SMEM exact s8)   for 2.5 / 3.0 / 3.5 bpw
  *   - n_bins = 1024 (1,024 B on-chip SMEM exact s8) for 4.0 bpw
  *   - Zero SFU, 0 B local spill, <= 49 KiB dynamic SMEM
- *   - Fused RHT-128 Output Unrotation Epilogue (zero intermediate Y_rot DRAM traffic)
+ *   - Fused RHT-128 & RHT-64 Output Unrotation Epilogue (zero intermediate Y_rot DRAM traffic)
  *   - Dimension requirements: M > 0, N % 16 == 0, K % 64 == 0;
- *     RHT-128 helpers & fused output unrotation require K % 128 == 0 / N % 128 == 0
- *     (block-64 fallback planned).
+ *     RHT-128 helpers & fused output unrotation require K % 128 == 0 / N % 128 == 0;
+ *     RHT-64 fallback helpers support any K % 64 == 0 / N % 64 == 0.
  */
 #ifndef S4X_GEMM_V1P1_SM86_H
 #define S4X_GEMM_V1P1_SM86_H
@@ -71,7 +74,12 @@ cudaError_t s4x_v1p1_sm86_gemm_f16(
     s4x_v1p1_act_mode_t act_mode,
     int force_mode,
     int split_k,
-    float *d_workspace_f32,    /* required in mode 1 if split_k > 1, fused RHT, or bias: >= split_k * M * N floats */
+    /* Workspace contract (decode Mode 1 & small-M Mode 8):
+     *   - Explicit split_k > 0: >= min(split_k, max_sk) * M * N floats
+     *   - Auto split_k == 0:    >= min(24, max(1, 64 / M), max_sk) * M * N floats (<= 64 * N floats for M <= 64)
+     *   where max_sk = (act_mode == S4X_V1P1_ACT_B128) ? (K / 128) : (K / 64).
+     */
+    float *d_workspace_f32,
     cudaStream_t stream
 );
 

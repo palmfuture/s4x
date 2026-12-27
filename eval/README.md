@@ -17,13 +17,16 @@
 
 ## Integrity & Anti-Contamination Rules
 
-1. **Zero Calibration Overlap:** Calibration sets (`OpenThoughts-114k` [Apache-2.0], `ultrachat_200k` [MIT], `Magicoder-OSS-Instruct-75K` [MIT], `wikipedia.th` indices `< 5000` [CC-BY-SA-3.0]) are strictly disjoint from all evaluation splits; exact SHA-256 hashes of tokenized inputs are recorded in every output JSON.
+1. **Zero Calibration Overlap:** Calibration corpora are kept strictly disjoint from all evaluation splits (`wikitext-2` test, held-out `wikipedia.th` indices `>= 5000`, and held-out code/QA splits); exact SHA-256 hashes of tokenized inputs are recorded in every output JSON.
 2. **Paired Significance Testing:** Item-level binary outcomes are saved from the exact `BF16` run so quantized runs report exact regression count (`b`), improvement count (`c`), and two-sided exact McNemar `p_value` alongside retention percentage.
 3. **No Cross-Engine or Cross-KV Comparisons:** All quantized vs BF16 deltas are computed strictly within the same harness and `BF16` KV cache.
 
 ## Quickstart
 
 ```bash
+# 0. Run deterministic unit tests (zero third-party dependencies; runs PyTorch KV checks when torch is installed)
+make test-eval
+
 # 1. Run BF16 reference (caches top-1024 exact FP32 logits + item outcomes)
 python3 eval/palmfuture_eval.py \
   --model meta-models/Muse-Glimmer-1.5-30B \

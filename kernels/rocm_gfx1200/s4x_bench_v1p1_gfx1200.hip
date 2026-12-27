@@ -693,6 +693,317 @@ static void run_verify_input_validation(const s4x_v1p1_gfx1200_tables_t *tbls) {
 // ============================================================================
 // 1. Strict Bit-Exactness Verification (0 INT32 mismatch + Fused RHT-128 Epilogue)
 // ============================================================================
+static void host_fwht64_f64(double v[64]) {
+    for (int len = 1; len < 64; len <<= 1) {
+        for (int i = 0; i < 64; i += (len << 1)) {
+            for (int j = 0; j < len; ++j) {
+                double a = v[i + j];
+                double b = v[i + j + len];
+                v[i + j]       = a + b;
+                v[i + j + len] = a - b;
+            }
+        }
+    }
+    const double inv_sqrt64 = 0.125;
+    for (int i = 0; i < 64; ++i) v[i] *= inv_sqrt64;
+}
+
+static void host_make_rht_signs(uint32_t seed, int block_size, int8_t *out) {
+    uint32_t st = seed ? seed : 1u;
+    for (int i = 0; i < block_size; ++i) {
+        st ^= st << 13; st ^= st >> 17; st ^= st << 5;
+        out[i] = ((st & 1u) == 0u) ? (int8_t)1 : (int8_t)-1;
+    }
+}
+
+static void run_verify_rht64(
+    const s4x_v1p1_gfx1200_tables_t *tbls,
+    const int8_t h_tbl_256[256],
+    const int8_t h_tbl_1024[1024]
+) {
+    printf("=== Gate 2R.5: Weight RHT-64 Fallback Verification (FORMAT.md §4: dims 192, 320, 4480; u64=20261228, v64=20261229) ===\n");
+    int8_t h_u64[64], h_v64[64];
+    host_make_rht_signs(20261228u, 64, h_u64);
+    host_make_rht_signs(20261229u, 64, h_v64);
+    int8_t *d_u64 = nullptr, *d_v64 = nullptr;
+    HIP_CHECK(hipMalloc(&d_u64, 64));
+    HIP_CHECK(hipMalloc(&d_v64, 64));
+    HIP_CHECK(hipMemcpy(d_u64, h_u64, 64, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_v64, h_v64, 64, hipMemcpyHostToDevice));
+
+    const int rt_dims[] = {192, 320, 4480};
+    for (int dim : rt_dims) {
+        const int M = 8;
+        std::vector<__half> h_X((size_t)M * dim), h_bias(dim);
+        uint32_t rng = 0x64640001u + (uint32_t)dim;
+        for (size_t i = 0; i < h_X.size(); ++i) h_X[i] = __float2half(((float)(rng_next(rng) % 2001) - 1000.0f) * 0.002f);
+        for (int n = 0; n < dim; ++n) h_bias[n] = __float2half(((float)(rng_next(rng) % 2001) - 1000.0f) * 0.001f);
+
+        __half *d_X = nullptr, *d_Yrot = nullptr, *d_Yrec = nullptr, *d_bias = nullptr;
+        int8_t *d_A8 = nullptr;
+        float *d_sact = nullptr;
+        HIP_CHECK(hipMalloc(&d_X, h_X.size() * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_Yrot, h_X.size() * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_Yrec, h_X.size() * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_bias, h_bias.size() * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_A8, h_X.size()));
+        HIP_CHECK(hipMalloc(&d_sact, (size_t)M * (dim / 64) * sizeof(float)));
+        HIP_CHECK(hipMemcpy(d_X, h_X.data(), h_X.size() * sizeof(__half), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), h_bias.size() * sizeof(__half), hipMemcpyHostToDevice));
+
+        std::vector<s4x_v1p1_act_mode_t> ams = {S4X_V1P1_ACT_TOK, S4X_V1P1_ACT_B64};
+        if (dim % 128 == 0) ams.push_back(S4X_V1P1_ACT_B128);
+        for (auto am : ams) {
+            HIP_CHECK(s4x_v1p1_gfx1200_fused_rht64_quant_a8(d_X, d_u64, d_A8, d_sact, M, dim, am, 0));
+            HIP_CHECK(hipDeviceSynchronize());
+            std::vector<int8_t> h_A8(h_X.size());
+            std::vector<float> h_sa((size_t)M * (dim / 64));
+            HIP_CHECK(hipMemcpy(h_A8.data(), d_A8, h_A8.size(), hipMemcpyDeviceToHost));
+            HIP_CHECK(hipMemcpy(h_sa.data(), d_sact, h_sa.size() * sizeof(float), hipMemcpyDeviceToHost));
+
+            std::vector<__half> h_Yrot(h_X.size());
+            for (int m = 0; m < M; ++m) {
+                for (int k = 0; k < dim; ++k) {
+                    float sc = (am == S4X_V1P1_ACT_TOK) ? h_sa[m]
+                             : (am == S4X_V1P1_ACT_B64) ? h_sa[(size_t)m * (dim / 64) + (k / 64)]
+                             : h_sa[(size_t)m * (dim / 128) + (k / 128)];
+                    h_Yrot[(size_t)m * dim + k] = __float2half((float)h_A8[(size_t)m * dim + k] * sc);
+                }
+            }
+            HIP_CHECK(hipMemcpy(d_Yrot, h_Yrot.data(), h_Yrot.size() * sizeof(__half), hipMemcpyHostToDevice));
+            HIP_CHECK(s4x_v1p1_gfx1200_rht64_unrot_f16(d_Yrot, d_u64, d_bias, d_Yrec, M, dim, 0));
+            HIP_CHECK(hipDeviceSynchronize());
+            std::vector<__half> h_Yrec(h_X.size());
+            HIP_CHECK(hipMemcpy(h_Yrec.data(), d_Yrec, h_Yrec.size() * sizeof(__half), hipMemcpyDeviceToHost));
+
+            double rms_err = 0.0, rms_sig = 0.0;
+            for (int m = 0; m < M; ++m) {
+                for (int k = 0; k < dim; ++k) {
+                    double target = (double)__half2float(h_X[(size_t)m * dim + k]) + (double)__half2float(h_bias[k]);
+                    double got    = (double)__half2float(h_Yrec[(size_t)m * dim + k]);
+                    rms_err += (target - got) * (target - got);
+                    rms_sig += target * target;
+                }
+            }
+            double sqnr = 10.0 * log10(rms_sig / std::max(rms_err, 1e-12));
+            if (sqnr < 36.0) {
+                fprintf(stderr, "FAILED RHT-64 roundtrip dim=%d am=%d SQNR=%.2f dB\n", dim, (int)am, sqnr);
+                exit(8);
+            }
+        }
+        printf("  [PASS] RHT-64 Input Quant + Standalone Unrot+Bias round-trip dim=%4d (SQNR > 36 dB across a8_tok/a8_b64%s)\n",
+               dim, (dim % 128 == 0) ? "/a8_b128" : "");
+        HIP_CHECK(hipFree(d_X)); HIP_CHECK(hipFree(d_Yrot)); HIP_CHECK(hipFree(d_Yrec));
+        HIP_CHECK(hipFree(d_bias)); HIP_CHECK(hipFree(d_A8)); HIP_CHECK(hipFree(d_sact));
+    }
+
+    struct Rht64Shape { int N; int K; };
+    const Rht64Shape shapes[] = {
+        {192, 192},
+        {320, 192},
+        {192, 320},
+        {4480, 192},
+        {192, 4480},
+    };
+    int total_s32 = 0, total_f16 = 0;
+    double worst_f16_err = 0.0;
+
+    for (const auto &sh : shapes) {
+        const int N = sh.N, K = sh.K;
+        const int test_Ms[] = {1, 4, 16, 64};
+        const int MAX_M = 64;
+        uint32_t rng = 0x77640001u ^ (uint32_t)(N * 31 + K);
+
+        std::vector<int8_t> h_A((size_t)MAX_M * K);
+        for (size_t i = 0; i < h_A.size(); ++i) h_A[i] = (int8_t)((int)(rng_next(rng) % 255) - 127);
+        std::vector<float> h_sa_tok(MAX_M), h_sa_b64((size_t)MAX_M * (K / 64)), h_sr(N);
+        for (int m = 0; m < MAX_M; ++m) h_sa_tok[m] = 0.0012f + 0.0001f * (m % 7);
+        for (size_t i = 0; i < h_sa_b64.size(); ++i) h_sa_b64[i] = 0.0012f + 0.0001f * (i % 5);
+        for (int n = 0; n < N; ++n) h_sr[n] = 0.0004f + 0.00002f * (n % 11);
+        std::vector<__half> h_bias(N);
+        for (int n = 0; n < N; ++n) h_bias[n] = __float2half(((float)(rng_next(rng) % 2001) - 1000.0f) * 0.001f);
+
+        int8_t *d_A = nullptr;
+        float *d_sa_tok = nullptr, *d_sa_b64 = nullptr, *d_sr = nullptr, *d_ws = nullptr;
+        __half *d_bias = nullptr, *d_Y = nullptr;
+        int32_t *d_C = nullptr;
+        HIP_CHECK(hipMalloc(&d_A, h_A.size()));
+        HIP_CHECK(hipMalloc(&d_sa_tok, h_sa_tok.size() * sizeof(float)));
+        HIP_CHECK(hipMalloc(&d_sa_b64, h_sa_b64.size() * sizeof(float)));
+        HIP_CHECK(hipMalloc(&d_sr, h_sr.size() * sizeof(float)));
+        HIP_CHECK(hipMalloc(&d_ws, (size_t)8 * 8 * N * sizeof(float)));
+        HIP_CHECK(hipMalloc(&d_bias, h_bias.size() * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_Y, (size_t)MAX_M * N * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_C, (size_t)MAX_M * N * sizeof(int32_t)));
+        HIP_CHECK(hipMemcpy(d_A, h_A.data(), h_A.size(), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_sa_tok, h_sa_tok.data(), h_sa_tok.size() * sizeof(float), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_sa_b64, h_sa_b64.data(), h_sa_b64.size() * sizeof(float), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_sr, h_sr.data(), h_sr.size() * sizeof(float), hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), h_bias.size() * sizeof(__half), hipMemcpyHostToDevice));
+
+        std::vector<int> chk_blks;
+        int n_blks64 = N / 64;
+        if (n_blks64 <= 6) {
+            for (int b = 0; b < n_blks64; ++b) chk_blks.push_back(b);
+        } else {
+            chk_blks = {0, 1, n_blks64 / 2, n_blks64 - 2, n_blks64 - 1};
+        }
+
+        for (int ri = 0; ri < 4; ++ri) {
+            s4x_v1p1_rate_t rate = (s4x_v1p1_rate_t)ri;
+            const s4x_v1p1_profile_t &prof = PROFS[ri];
+            const int8_t *h_tbl = (prof.n_bins == 256u) ? h_tbl_256 : h_tbl_1024;
+            size_t q_bytes = (size_t)(N / 16) * (K / 64) * prof.strip_bytes;
+            std::vector<uint8_t> h_q(q_bytes);
+            uint32_t qrng = 0x64001001u + (uint32_t)ri * 997u + (uint32_t)(N + K);
+            for (size_t i = 0; i < q_bytes; ++i) h_q[i] = (uint8_t)(rng_next(qrng) & 0xFFu);
+
+            uint8_t *d_q = nullptr;
+            HIP_CHECK(hipMalloc(&d_q, q_bytes));
+            HIP_CHECK(hipMemcpy(d_q, h_q.data(), q_bytes, hipMemcpyHostToDevice));
+
+            int k_tiles = K / 64;
+            std::vector<int8_t> W_blk((size_t)chk_blks.size() * 64 * K);
+            int8_t strip_q[1024];
+            for (size_t bi = 0; bi < chk_blks.size(); ++bi) {
+                int nt0 = chk_blks[bi] * 4;
+                for (int dt = 0; dt < 4; ++dt) {
+                    int nt = nt0 + dt;
+                    for (int kt = 0; kt < k_tiles; ++kt) {
+                        s4x_v1p1_decode_strip_s8(h_q.data() + (size_t)(nt * k_tiles + kt) * prof.strip_bytes, &prof, h_tbl, strip_q);
+                        for (int r = 0; r < 16; ++r) {
+                            memcpy(W_blk.data() + (bi * 64 + (size_t)dt * 16 + r) * K + (size_t)kt * 64, strip_q + r * 64, 64);
+                        }
+                    }
+                }
+            }
+
+            for (int M : test_Ms) {
+                std::vector<int> s32_modes = (M <= 8) ? std::vector<int>{0, 1, 2} : std::vector<int>{0, 2, 3, 5};
+                for (int mode : s32_modes) {
+                    int sk = (mode == 1) ? 2 : 0;
+                    HIP_CHECK(s4x_v1p1_gfx1200_gemm_s32(d_A, d_q, tbls, d_C, M, N, K, rate, mode, sk, 0));
+                    HIP_CHECK(hipDeviceSynchronize());
+                    std::vector<int32_t> h_C((size_t)M * N);
+                    HIP_CHECK(hipMemcpy(h_C.data(), d_C, h_C.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+                    for (int m = 0; m < M; ++m) {
+                        const int8_t *ar = h_A.data() + (size_t)m * K;
+                        for (size_t bi = 0; bi < chk_blks.size(); ++bi) {
+                            int gn0 = chk_blks[bi] * 64;
+                            for (int j = 0; j < 64; ++j) {
+                                const int8_t *wr = W_blk.data() + (bi * 64 + j) * K;
+                                int32_t ref = 0;
+                                for (int k = 0; k < K; ++k) ref += (int32_t)ar[k] * (int32_t)wr[k];
+                                if (h_C[(size_t)m * N + gn0 + j] != ref) {
+                                    fprintf(stderr, "FAILED RHT-64 INT32 mismatch (%dx%d rate=%s M=%d mode=%d): got=%d ref=%d\n",
+                                            N, K, RATE_NAMES[ri], M, mode, h_C[(size_t)m * N + gn0 + j], ref);
+                                    exit(9);
+                                }
+                            }
+                        }
+                    }
+                    total_s32++;
+                }
+            }
+
+            for (int am_i = 0; am_i < 2; ++am_i) {
+                s4x_v1p1_act_mode_t act_m = (am_i == 0) ? S4X_V1P1_ACT_TOK : S4X_V1P1_ACT_B64;
+                const float *h_sa = (am_i == 0) ? h_sa_tok.data() : h_sa_b64.data();
+                const float *d_sa = (am_i == 0) ? d_sa_tok : d_sa_b64;
+
+                std::vector<double> Y_ref((size_t)MAX_M * chk_blks.size() * 64);
+                double tmp[64];
+                for (int m = 0; m < MAX_M; ++m) {
+                    const int8_t *ar = h_A.data() + (size_t)m * K;
+                    for (size_t bi = 0; bi < chk_blks.size(); ++bi) {
+                        int gn0 = chk_blks[bi] * 64;
+                        for (int j = 0; j < 64; ++j) {
+                            const int8_t *wr = W_blk.data() + (bi * 64 + j) * K;
+                            double val = 0.0;
+                            if (act_m == S4X_V1P1_ACT_TOK) {
+                                int64_t acc = 0;
+                                for (int k = 0; k < K; ++k) acc += (int64_t)ar[k] * (int64_t)wr[k];
+                                val = (double)acc * (double)h_sa[m] * (double)h_sr[gn0 + j];
+                            } else {
+                                double fsum = 0.0;
+                                for (int kt = 0; kt < k_tiles; ++kt) {
+                                    int64_t bacc = 0;
+                                    for (int dk = 0; dk < 64; ++dk) bacc += (int64_t)ar[kt * 64 + dk] * (int64_t)wr[kt * 64 + dk];
+                                    fsum += (double)bacc * (double)h_sa[(size_t)m * k_tiles + kt];
+                                }
+                                val = fsum * (double)h_sr[gn0 + j];
+                            }
+                            tmp[j] = val;
+                        }
+                        host_fwht64_f64(tmp);
+                        for (int j = 0; j < 64; ++j) {
+                            Y_ref[(size_t)m * chk_blks.size() * 64 + bi * 64 + j] =
+                                tmp[j] * (double)h_v64[j] + (double)__half2float(h_bias[gn0 + j]);
+                        }
+                    }
+                }
+
+                for (int M : test_Ms) {
+                    std::vector<int> modes = (M <= 8) ? std::vector<int>{0, 1, 2} : std::vector<int>{0, 2, 3, 4, 5};
+                    for (int mode : modes) {
+                        int sk = (mode == 1) ? 2 : 0;
+                        HIP_CHECK(hipMemset(d_Y, 0, (size_t)M * N * sizeof(__half)));
+                        HIP_CHECK(s4x_v1p1_gfx1200_gemm_f16_rht64(
+                            d_A, d_sa, d_q, d_sr, tbls, d_v64, d_bias, d_Y,
+                            M, N, K, rate, act_m, mode, sk, d_ws, 0));
+                        HIP_CHECK(hipDeviceSynchronize());
+                        std::vector<__half> h_Y((size_t)M * N);
+                        HIP_CHECK(hipMemcpy(h_Y.data(), d_Y, h_Y.size() * sizeof(__half), hipMemcpyDeviceToHost));
+
+                        double max_err = 0.0;
+                        for (int m = 0; m < M; ++m) {
+                            for (size_t bi = 0; bi < chk_blks.size(); ++bi) {
+                                int gn0 = chk_blks[bi] * 64;
+                                for (int j = 0; j < 64; ++j) {
+                                    double g = (double)__half2float(h_Y[(size_t)m * N + gn0 + j]);
+                                    double r = Y_ref[(size_t)m * chk_blks.size() * 64 + bi * 64 + j];
+                                    double e = fabs(g - r);
+                                    if (e > max_err) max_err = e;
+                                }
+                            }
+                        }
+                        if (max_err > worst_f16_err) worst_f16_err = max_err;
+                        if (max_err > 1.5e-2) {
+                            fprintf(stderr, "FAILED RHT-64 F16 (%dx%d rate=%s am=%d M=%d mode=%d): max_err=%.4e\n",
+                                    N, K, RATE_NAMES[ri], am_i, M, mode, max_err);
+                            exit(10);
+                        }
+                        total_f16++;
+                    }
+                }
+            }
+            HIP_CHECK(hipFree(d_q));
+        }
+
+        HIP_CHECK(hipFree(d_A)); HIP_CHECK(hipFree(d_sa_tok)); HIP_CHECK(hipFree(d_sa_b64));
+        HIP_CHECK(hipFree(d_sr)); HIP_CHECK(hipFree(d_ws)); HIP_CHECK(hipFree(d_bias));
+        HIP_CHECK(hipFree(d_Y)); HIP_CHECK(hipFree(d_C));
+    }
+
+    {
+        __half *d_tmp = nullptr; int8_t *d_i8 = nullptr; float *d_f = nullptr;
+        HIP_CHECK(hipMalloc(&d_tmp, 256 * sizeof(__half)));
+        HIP_CHECK(hipMalloc(&d_i8, 256));
+        HIP_CHECK(hipMalloc(&d_f, 256 * sizeof(float)));
+        if (s4x_v1p1_gfx1200_fused_rht64_quant_a8(d_tmp, d_u64, d_i8, d_f, 1, 96, S4X_V1P1_ACT_TOK, 0) != hipErrorInvalidValue ||
+            s4x_v1p1_gfx1200_rht64_unrot_f16(d_tmp, d_v64, nullptr, d_tmp, 1, 80, 0) != hipErrorInvalidValue) {
+            fprintf(stderr, "FAILED RHT-64 negative input validation!\n");
+            exit(11);
+        }
+        HIP_CHECK(hipFree(d_tmp)); HIP_CHECK(hipFree(d_i8)); HIP_CHECK(hipFree(d_f));
+    }
+
+    HIP_CHECK(hipFree(d_u64));
+    HIP_CHECK(hipFree(d_v64));
+    printf("  [PASS] RHT-64 GEMM Suite (dims 192/320/4480): %d INT32 configs -> 0 mismatches | %d Fused-RHT64 FP16 configs -> max_err=%.2e\n",
+           total_s32, total_f16, worst_f16_err);
+}
+
 static void run_verify(const s4x_v1p1_gfx1200_tables_t *tbls) {
     printf("=== Gate 2R.1: Bit-Exactness Verification (HIP gfx1200 v1.1 vs C99 Reference) ===\n");
     int8_t h_tbl_256[256], h_tbl_1024[1024];
@@ -889,6 +1200,7 @@ static void run_verify(const s4x_v1p1_gfx1200_tables_t *tbls) {
     run_verify_bias_consistency(tbls, h_tbl_256, h_tbl_1024);
     run_verify_default_dispatch(tbls, h_tbl_256, h_tbl_1024);
     run_verify_input_validation(tbls);
+    run_verify_rht64(tbls, h_tbl_256, h_tbl_1024);
 }
 
 // ============================================================================

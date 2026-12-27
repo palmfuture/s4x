@@ -418,6 +418,14 @@ static int run_verify() {
         {1,  4, 2, 512,   6,   8, 0, S4X_KV_DTYPE_F16,  false, true},
         {1,  4, 2, 512,   6,   8, 1, S4X_KV_DTYPE_BF16, false, false},
         {2,  8, 4, 128,   0,  16, 0, S4X_KV_DTYPE_F16,  false, false},  /* 0 sealed pages, tail only */
+        /* Muse-Glimmer & high-GQA Tensor Core tc_gqa16_d128 / tc_mqa256 coverage */
+        {2, 32, 2, 128,   8,   0, 0, S4X_KV_DTYPE_F16,  false, false},  /* GQA=16 D=128 FP16 single-split */
+        {2, 32, 2, 128,  16,  19, 0, S4X_KV_DTYPE_BF16, true,  false},  /* GQA=16 D=128 BF16 multi-split + tail */
+        {2, 32, 2, 128,  16,  19, 1, S4X_KV_DTYPE_F16,  true,  false},  /* GQA=16 D=128 FP16 v_skip_unrot=1 + tail */
+        {1, 32, 2, 128,   0,  13, 0, S4X_KV_DTYPE_BF16, false, false},  /* GQA=16 D=128 0 sealed pages + tail */
+        {1, 32, 1, 128,  12,   7, 0, S4X_KV_DTYPE_BF16, true,  false},  /* GQA=32 D=128 multi-q_tile (2x16) */
+        {2, 32, 2, 256,  10,  15, 0, S4X_KV_DTYPE_BF16, true,  false},  /* GQA=16 D=256 tc_mqa256 */
+        {1, 32, 2, 256,  10,  15, 1, S4X_KV_DTYPE_F16,  true,  false},  /* GQA=16 D=256 tc_mqa256 v_skip_unrot=1 */
     };
 
     for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {

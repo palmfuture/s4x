@@ -1,6 +1,8 @@
 /*
+ * Copyright 2026 palmfuture labs / S4X Authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * S4X-RPQ v1.1 Blackwell (sm_121 / NVIDIA DGX Spark GB10) Tuned GEMM/GEMV Header
- * License: Apache-2.0
  *
  * Drop-in C-ABI compatible with s4x_gemm_v1p1_sm86.h, tuned specifically for
  * NVIDIA GB10 (sm_121: 48 SMs, 24 MiB L2, 100 KiB SMEM/SM, 243.5 GB/s cold-L2

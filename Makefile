@@ -5,9 +5,9 @@ PYTHON ?= python3
 CUDA_ARCH ?= sm_86
 ROCM_ARCH ?= gfx1200
 
-.PHONY: test ref-test test-kv test-quantizer cuda-sm86 verify-sm86 cuda-kv-sm86 verify-kv-sm86 cuda-sm121 cuda-sm121-libs ptx-kv-sm86 ptx-kv-sm120 rocm-gfx1200 verify-gfx1200 rocm-kv-gfx1200 verify-kv-gfx1200 clean
+.PHONY: test ref-test test-kv test-quantizer test-eval cuda-sm86 verify-sm86 cuda-kv-sm86 verify-kv-sm86 cuda-sm121 cuda-sm121-libs ptx-kv-sm86 ptx-kv-sm120 rocm-gfx1200 verify-gfx1200 rocm-kv-gfx1200 verify-kv-gfx1200 clean
 
-test: ref-test test-kv test-quantizer
+test: ref-test test-kv test-quantizer test-eval
 
 ref-test:
 	$(PYTHON) reference/s4x_ref_decoder_v1p1.py --verify
@@ -17,6 +17,9 @@ test-kv:
 
 test-quantizer:
 	$(PYTHON) quantizer/test_quantizer.py
+
+test-eval:
+	$(PYTHON) eval/test_palmfuture_eval.py
 
 cuda-sm86:
 	mkdir -p build

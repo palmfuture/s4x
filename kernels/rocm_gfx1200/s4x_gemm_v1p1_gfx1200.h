@@ -97,6 +97,50 @@ hipError_t s4x_v1p1_gfx1200_rht128_unrot_f16(
     hipStream_t stream
 );
 
+/* Scaled FP16 GEMM with FUSED Output RHT-64 Fallback Epilogue (FORMAT.md §4):
+ *   Supports any N % 64 == 0 (including N % 128 != 0 such as 192, 320, 4480) and K % 64 == 0.
+ *   d_sign_v64: nullable int8[64] (seed v64=20261229); enables fused output RHT-64 unrotation.
+ *   Supports act_mode in {S4X_V1P1_ACT_TOK, S4X_V1P1_ACT_B128 (K%128==0), S4X_V1P1_ACT_B64 (K%64==0)}.
+ */
+hipError_t s4x_v1p1_gfx1200_gemm_f16_rht64(
+    const int8_t *d_A,
+    const float *d_s_act,
+    const uint8_t *d_q_data,
+    const float *d_s_row_eff,
+    const s4x_v1p1_gfx1200_tables_t *tbls,
+    const int8_t *d_sign_v64,  /* nullable: enables fused output RHT-64 unrotation (N % 64 == 0) */
+    const __half *d_bias,      /* nullable: applied consistently in both Decode and Prefill */
+    __half *d_Y_f16,
+    int M, int N, int K,
+    s4x_v1p1_rate_t rate,
+    s4x_v1p1_act_mode_t act_mode,
+    int force_mode,
+    int split_k,
+    float *d_workspace_f32,    /* required in mode 1 if split_k > 1, fused RHT-64, or bias */
+    hipStream_t stream
+);
+
+/* Fused Input RHT-64 + Dynamic INT8 Quantization (requires K % 64 == 0; supports a8_tok, a8_b64, and a8_b128 when K%128==0) */
+hipError_t s4x_v1p1_gfx1200_fused_rht64_quant_a8(
+    const __half *d_X_f16,
+    const int8_t *d_sign_u64,
+    int8_t *d_A_s8,
+    float *d_s_act,
+    int M, int K,
+    s4x_v1p1_act_mode_t act_mode,
+    hipStream_t stream
+);
+
+/* Standalone Output RHT-64 Unrotation (requires N % 64 == 0) */
+hipError_t s4x_v1p1_gfx1200_rht64_unrot_f16(
+    const __half *d_Y_rot,
+    const int8_t *d_sign_v64,
+    const __half *d_bias,
+    __half *d_Y_out,
+    int M, int N,
+    hipStream_t stream
+);
+
 #ifdef __cplusplus
 }
 #endif

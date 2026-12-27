@@ -142,6 +142,37 @@ def main() -> None:
     results["tests"]["linear_v1p1_parity"] = {"status": "PASS", "configs": lin_cases, "max_abs_err": lin_max_err}
 
     # ------------------------------------------------------------------
+    # 1b. Muse-Glimmer Skinny-N & High-Split-K Workspace Regression
+    # ------------------------------------------------------------------
+    print("\n=== Test 1b: Skinny-N & High-Split-K Workspace Regression (128x6656, 256x6656, 512x16384, 128x128) ===")
+    sk_max_err = 0.0
+    sk_cases = 0
+    for (N_s, K_s) in ((128, 6656), (256, 6656), (512, 16384), (128, 128)):
+        q_s, sr_s, su_s, sv_s = make_synthetic_s4x_layer(N_s, K_s, 1, seed=300 + N_s + K_s)
+        for dtype in (torch.float16, torch.bfloat16):
+            for act_id, act_name in ((0, "a8_tok"), (1, "a8_b128")):
+                for M_s in (1, 2, 4, 8, 16):
+                    x_s = (torch.randn((M_s, K_s), device="cuda", dtype=torch.float32) * 0.25).to(dtype)
+                    b_s = (torch.randn((N_s,), device="cuda", dtype=torch.float32) * 0.05).to(dtype)
+                    y_op = torch.ops.s4x.linear_v1p1(x_s, q_s, sr_s, su_s, sv_s, b_s, 1, act_id, 0, 0)
+                    y_ref = reference_s4x_linear(x_s, q_s, sr_s, su_s, sv_s, "rpq_3p0", bias=b_s, act_mode=act_name)
+                    diff = (y_op.float() - y_ref.float()).abs().max().item()
+                    ref_max = y_ref.float().abs().max().item() + 1e-6
+                    rel = diff / ref_max
+                    cos = F.cosine_similarity(y_op.float().reshape(1, -1), y_ref.float().reshape(1, -1)).item()
+                    rel_tol = 2.5e-2 if dtype == torch.bfloat16 else 8.0e-3
+                    assert (diff < 3e-2 or rel < rel_tol) and cos > 0.9995, (
+                        f"Skinny-N/Split-K FAIL shape=({N_s}x{K_s}) dtype={dtype} act={act_name} M={M_s}: "
+                        f"diff={diff} rel={rel:.5f} cos={cos:.6f}"
+                    )
+                    sk_max_err = max(sk_max_err, diff)
+                    sk_cases += 1
+        del q_s, sr_s, su_s, sv_s
+        torch.cuda.empty_cache()
+    print(f"  [PASS] Skinny-N / High-Split-K regression: {sk_cases} configs | max_abs_err={sk_max_err:.6f}")
+    results["tests"]["skinny_n_splitk_regression"] = {"status": "PASS", "configs": sk_cases, "max_abs_err": sk_max_err}
+
+    # ------------------------------------------------------------------
     # 2. Accuracy Parity: torch.ops.s4x.int8_linear (fused 1-pass W8A16)
     # ------------------------------------------------------------------
     print("\n=== Test 2: int8_linear (Fused 1-Pass W8A16 lm_head) Parity ===")

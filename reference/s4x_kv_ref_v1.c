@@ -135,7 +135,7 @@ void s4x_kv_rht128_inv(const float* in, float* out, uint64_t mask_lo, uint64_t m
     for (int i = 0; i < 128; ++i) out[i] *= mask128_sign(mask_lo, mask_hi, i);
 }
 
-int s4x_kv_v1_ref_seal_page64(
+static int seal_page64_ref_impl(
     const float* k_in,
     const float* v_in,
     int32_t head_dim,
@@ -143,7 +143,8 @@ int s4x_kv_v1_ref_seal_page64(
     uint16_t* k_mu,
     uint16_t* k_rms,
     uint8_t* v_q,
-    uint16_t* v_rms
+    uint16_t* v_rms,
+    int refit
 ) {
     if (!k_in || !v_in || !k_q || !k_mu || !k_rms || !v_q || !v_rms) return S4X_KV_ERR_INVALID_ARG;
     if (head_dim <= 0 || (head_dim % 64) != 0) return S4X_KV_ERR_INVALID_ARG;
@@ -167,15 +168,29 @@ int s4x_kv_v1_ref_seal_page64(
         uint16_t rms_h = s4x_kv_f32_to_f16(rms_raw);
         float rms = s4x_kv_f16_to_f32(rms_h);
         if (rms < S4X_KV_V1_RMS_EPS) rms = S4X_KV_V1_RMS_EPS;
-        k_rms[d] = rms_h;
 
         float inv_rms = 1.0f / rms;
         uint8_t* dst = k_q + (size_t)d * 32u;
+        double dot_xc = 0.0;
         for (int b = 0; b < 32; ++b) {
             uint8_t lo = s4x_kv_snap_lm4(kr[2 * b + 0] * inv_rms);
             uint8_t hi = s4x_kv_snap_lm4(kr[2 * b + 1] * inv_rms);
             dst[b] = (uint8_t)(lo | (hi << 4));
+            if (refit) {
+                dot_xc += (double)kr[2 * b + 0] * (double)S4X_KV_V1_LM4_CENTROIDS[lo]
+                        + (double)kr[2 * b + 1] * (double)S4X_KV_V1_LM4_CENTROIDS[hi];
+            }
         }
+        if (refit) {
+            float s_ip = (dot_xc > 1e-8) ? (float)(sq / dot_xc) : rms_raw;
+            float s_lo = rms_raw * 0.95f;
+            float s_hi = rms_raw * 1.08f;
+            if (s_ip < s_lo) s_ip = s_lo;
+            if (s_ip > s_hi) s_ip = s_hi;
+            if (s_ip < S4X_KV_V1_RMS_EPS) s_ip = S4X_KV_V1_RMS_EPS;
+            rms_h = s4x_kv_f32_to_f16(s_ip);
+        }
+        k_rms[d] = rms_h;
     }
 
     /* 2. Values: per-token per-rot_v RHT + 4-bit Lloyd-Max */
@@ -200,18 +215,58 @@ int s4x_kv_v1_ref_seal_page64(
             uint16_t rms_h = s4x_kv_f32_to_f16(rms_raw);
             float rms = s4x_kv_f16_to_f32(rms_h);
             if (rms < S4X_KV_V1_RMS_EPS) rms = S4X_KV_V1_RMS_EPS;
-            dst_rms[g] = rms_h;
 
             float inv_rms = 1.0f / rms;
             uint8_t* dst_blk = dst_v + (size_t)g * (size_t)(rot_v / 2);
+            double dot_xc = 0.0;
             for (int b = 0; b < rot_v / 2; ++b) {
                 uint8_t lo = s4x_kv_snap_lm4(vr[2 * b + 0] * inv_rms);
                 uint8_t hi = s4x_kv_snap_lm4(vr[2 * b + 1] * inv_rms);
                 dst_blk[b] = (uint8_t)(lo | (hi << 4));
+                if (refit) {
+                    dot_xc += (double)vr[2 * b + 0] * (double)S4X_KV_V1_LM4_CENTROIDS[lo]
+                            + (double)vr[2 * b + 1] * (double)S4X_KV_V1_LM4_CENTROIDS[hi];
+                }
             }
+            if (refit) {
+                float s_ip = (dot_xc > 1e-8) ? (float)(sq / dot_xc) : rms_raw;
+                float s_lo = rms_raw * 0.95f;
+                float s_hi = rms_raw * 1.08f;
+                if (s_ip < s_lo) s_ip = s_lo;
+                if (s_ip > s_hi) s_ip = s_hi;
+                if (s_ip < S4X_KV_V1_RMS_EPS) s_ip = S4X_KV_V1_RMS_EPS;
+                rms_h = s4x_kv_f32_to_f16(s_ip);
+            }
+            dst_rms[g] = rms_h;
         }
     }
     return S4X_KV_OK;
+}
+
+int s4x_kv_v1_ref_seal_page64(
+    const float* k_in,
+    const float* v_in,
+    int32_t head_dim,
+    uint8_t* k_q,
+    uint16_t* k_mu,
+    uint16_t* k_rms,
+    uint8_t* v_q,
+    uint16_t* v_rms
+) {
+    return seal_page64_ref_impl(k_in, v_in, head_dim, k_q, k_mu, k_rms, v_q, v_rms, 0);
+}
+
+int s4x_kv_v1_ref_seal_page64_refit(
+    const float* k_in,
+    const float* v_in,
+    int32_t head_dim,
+    uint8_t* k_q,
+    uint16_t* k_mu,
+    uint16_t* k_rms,
+    uint8_t* v_q,
+    uint16_t* v_rms
+) {
+    return seal_page64_ref_impl(k_in, v_in, head_dim, k_q, k_mu, k_rms, v_q, v_rms, 1);
 }
 
 int s4x_kv_v1_ref_unseal_page64(

@@ -44,6 +44,23 @@ int s4x_kv_v1_ref_seal_page64(
     uint16_t* v_rms
 );
 
+/*
+ * Recommended +0 B drop-in upgrade (S4X-KV v1 + Refit):
+ * Identical wire layout, nibble indices, and decode kernels as s4x_kv_v1_ref_seal_page64,
+ * but refits the stored FP16 k_rms / v_rms scales using empirical inner-product preservation:
+ *   s_ip = clamp(||x||^2 / <x, c>, 0.95 * rms_raw, 1.08 * rms_raw).
+ */
+int s4x_kv_v1_ref_seal_page64_refit(
+    const float* k_in,
+    const float* v_in,
+    int32_t head_dim,
+    uint8_t* k_q,
+    uint16_t* k_mu,
+    uint16_t* k_rms,
+    uint8_t* v_q,
+    uint16_t* v_rms
+);
+
 /* Unseal one 64-token KV page back to [64, head_dim] float32 K and V. */
 int s4x_kv_v1_ref_unseal_page64(
     const uint8_t* k_q,

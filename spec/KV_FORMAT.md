@@ -51,16 +51,34 @@ Stored as 5 separate, naturally coalesced, 256 B-aligned pool tensors (`s4x_kv_v
 
 ---
 
-## 4. Measured Quality Gate (`Qwen/Qwen3-1.7B`, BF16 Weights, 3K Prefill + 512 Eval + 4K NIAH)
+## 4. Measured Quality Gate & Decisive Long-Context Showdown (`N = 8,192` Scored Tokens)
 
-| Method | Eff. bpw @16K | Compression | KL ↓ | Top-1 ↑ | NIAH 4K |
-|---|---:|---:|---:|---:|---:|
-| `BF16` (Lossless) | `16.00b` | `1.00x` | `0.000000` | `100.00%` | `3/3` |
-| `FP8_E4M3` (8-bit) | `8.12b` | `1.97x` | `0.002110` | `98.17%` | `3/3` |
-| `INT8_g128` (8-bit) | `8.12b` | `1.97x` | `0.003693` | `97.98%` | `3/3` |
-| `NVFP4_b16` (4.5-bit) | `4.50b` | `3.56x` | `0.053824` | `91.52%` | `3/3` |
-| **`S4X-KV v1` (No Sink)** | **`4.31b`** | **`3.71x`** | **`0.007860`** | **`97.65%`** | **`3/3`** |
-| **`S4X-KV v1` (+4 Sink, 128 Win)** | **`4.41b`** | **`3.63x`** | **`0.001553`** | **`98.56%`** | **`3/3`** |
+### 4.1 Recommended `+0 B` Drop-In Upgrade: `S4X-KV v1 + Refit` (`seal_page64_refit`)
+Without changing the wire format, nibble indices, or any decode kernel, refitting the stored FP16 `k_rms` / `v_rms` scale at seal time via empirical inner-product preservation (`s_ip = clamp(||x||^2 / <x, c>, 0.95 * rms_raw, 1.08 * rms_raw)`) reduces KL consistently across every architecture and context length (`-6.5%` to `-28.9%` KL at **`+0 B` / `0 µs` decode overhead**).
+
+### 4.2 Preserved High-Quality Tier (Roadmap): `S4X-KV v1.1 K5V4` (`4.8125 bpw` core, `3.32x`)
+Upgrading Keys from 4-bit `LM4` to 5-bit symmetric Gaussian Lloyd-Max (`LM5`: 1 sign bit + 16 positive magnitudes — still decodable with a single 16-lane `__shfl_sync` LUT + 1-cycle sign XOR) while keeping Values at 4-bit `LM4` closes **`70–83%`** of the KL gap to `FP8_E4M3` at **`40%` less VRAM** (`4.81b` vs `8.12b`) and matches `FP8_E4M3` statistically on Top-1 (`p = 0.258–0.719` on `Qwen3-1.7B`).
+
+### 4.3 Multi-Model Paired Showdown (`T = 16,384`, `16` Non-Repeating EN/Code/TH Docs, `8,192` Scored Tokens)
+
+Raw JSON sources: [`benchmarks/data/kv_decisive_showdown_qwen3_1p7b.json`](../benchmarks/data/kv_decisive_showdown_qwen3_1p7b.json), [`benchmarks/data/kv_decisive_showdown_muse_glimmer.json`](../benchmarks/data/kv_decisive_showdown_muse_glimmer.json) (`eval/s4x_kv_decisive_showdown.py`).
+
+| Model / Panel | Method | Eff. bpw | Compression | KL ↓ | `ΔKL vs FP8` (`95% CI` doc) | Ratio vs FP8 | Top-1 (`McNemar p vs FP8`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`Qwen/Qwen3-1.7B`** (pure RoPE, `pure 0s/0w`) | `FP8_E4M3` | `8.16` | `1.96x` | `0.001677` | `0.000000` | `1.000x` | `98.36%` (`1.000`) |
+| `Qwen/Qwen3-1.7B` (`pure 0s/0w`) | `S4X-KV v1` (`K4V4`) | `4.36` | `3.67x` | `0.008581` | `+0.006904 [+0.005029, +0.008977]` | `5.118x` | `96.47%` (`<0.0001`) |
+| `Qwen/Qwen3-1.7B` (`pure 0s/0w`) | **`S4X-KV v1 + Refit`** | **`4.36`** | **`3.67x`** | **`0.006103`** | `+0.004426 [+0.003272, +0.005663]` | **`3.640x`** | `97.20%` (`<0.0001`) |
+| `Qwen/Qwen3-1.7B` (`pure 0s/0w`) | **`S4X-KV v1.1 K5V4`** | **`4.86`** | **`3.29x`** | **`0.002861`** | `+0.001185 [+0.000846, +0.001577]` | **`1.706x`** | **`98.17%`** (`0.2581`) |
+| **`Qwen/Qwen3-1.7B`** (`hybrid 16s/128w`) | `FP8_E4M3` | `8.22` | `1.95x` | `0.001059` | `0.000000` | `1.000x` | `98.71%` (`1.000`) |
+| `Qwen/Qwen3-1.7B` (`hybrid 16s/128w`) | `S4X-KV v1` (`K4V4`) | `4.45` | `3.59x` | `0.002219` | `+0.001160 [+0.000792, +0.001593]` | `2.095x` | `98.28%` (`0.0068`) |
+| `Qwen/Qwen3-1.7B` (`hybrid 16s/128w`) | **`S4X-KV v1 + Refit`** | **`4.45`** | **`3.59x`** | **`0.001925`** | `+0.000866 [+0.000575, +0.001185]` | **`1.817x`** | `98.39%` (`0.0422`) |
+| `Qwen/Qwen3-1.7B` (`hybrid 16s/128w`) | **`S4X-KV v1.1 K5V4`** | **`4.95`** | **`3.23x`** | **`0.001259`** | `+0.000200 [+0.000104, +0.000307]` | **`1.189x`** | **`98.65%`** (`0.7185`) |
+| **`Muse-Glimmer-1.5-30B`** (SWA+NoPE, `hybrid 16s/128w`) | `FP8_E4M3` | `8.22` | `1.95x` | `0.000621` | `0.000000` | `1.000x` | `99.24%` (`1.000`) |
+| `Muse-Glimmer-1.5-30B` (`hybrid 16s/128w`) | `S4X-KV v1` (`K4V4`) | `4.45` | `3.59x` | `0.001219` | `+0.000598 [+0.000459, +0.000745]` | `1.963x` | `98.73%` (`0.0001`) |
+| `Muse-Glimmer-1.5-30B` (`hybrid 16s/128w`) | **`S4X-KV v1 + Refit`** | **`4.45`** | **`3.59x`** | **`0.001111`** | `+0.000490 [+0.000362, +0.000624]` | **`1.789x`** | `98.67%` (`<0.0001`) |
+| `Muse-Glimmer-1.5-30B` (`hybrid 16s/128w`) | **`S4X-KV v1.1 K5V4`** | **`4.95`** | **`3.23x`** | **`0.000849`** | `+0.000227 [+0.000153, +0.000309]` | **`1.366x`** | `98.94%` (`0.0115`) |
+
+*(Ablation note: `K4V5` at the identical `4.86–4.95b` budget lost to `K5V4` in 8/8 conditions — e.g. `0.001981` vs `0.001259` on Qwen3-1.7B 16K hybrid — confirming Keys remain the dominant softmax bottleneck.)*
 
 ---
 

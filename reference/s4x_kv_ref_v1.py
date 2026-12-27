@@ -97,8 +97,8 @@ def rht_inv(vec: list, mask: int) -> list:
     return [_f32(v * _sign(mask, i)) for i, v in enumerate(w)]
 
 
-def seal_page64(k_in: list, v_in: list, head_dim: int):
-    """Seal [64, head_dim] float32 K and V into exact S4X-KV v1 packed bytes + fp16 metadata."""
+def seal_page64(k_in: list, v_in: list, head_dim: int, refit: bool = False):
+    """Seal [64, head_dim] float32 K and V into exact S4X-KV v1 (or v1 + Refit when refit=True)."""
     assert head_dim > 0 and head_dim % 64 == 0
     assert len(k_in) == 64 * head_dim and len(v_in) == 64 * head_dim
 
@@ -114,16 +114,24 @@ def seal_page64(k_in: list, v_in: list, head_dim: int):
         kc = [_f32(k_in[t * head_dim + d] - mu) for t in range(64)]
         kr = rht_fwd(kc, SIGN_K64)
         sq = sum(float(x) * float(x) for x in kr)
-        rms_raw = max(math.sqrt(sq / 64.0), RMS_EPS)
+        rms_raw = max(_f32(math.sqrt(_f32(sq / 64.0))), RMS_EPS)
         rms_h = f32_to_f16_bits(rms_raw)
         rms = max(f16_bits_to_f32(rms_h), RMS_EPS)
-        k_rms[d] = rms_h
         inv_rms = _f32(1.0 / rms)
         base = d * 32
+        dot_xc = 0.0
         for b in range(32):
             lo = snap_lm4(_f32(kr[2 * b] * inv_rms))
             hi = snap_lm4(_f32(kr[2 * b + 1] * inv_rms))
             k_q[base + b] = lo | (hi << 4)
+            if refit:
+                dot_xc += float(kr[2 * b]) * float(LM4_CENTROIDS[lo]) + float(kr[2 * b + 1]) * float(LM4_CENTROIDS[hi])
+        if refit:
+            s_ip = _f32(sq / dot_xc) if dot_xc > 1e-8 else rms_raw
+            s_ip = max(min(s_ip, _f32(rms_raw * 1.08)), _f32(rms_raw * 0.95))
+            s_ip = max(s_ip, RMS_EPS)
+            rms_h = f32_to_f16_bits(s_ip)
+        k_rms[d] = rms_h
 
     rot_v = 128 if (head_dim % 128 == 0) else 64
     v_mask = (SIGN_V128_LO | (SIGN_V128_HI << 64)) if rot_v == 128 else SIGN_V64
@@ -136,16 +144,24 @@ def seal_page64(k_in: list, v_in: list, head_dim: int):
             blk = v_in[t * head_dim + g * rot_v : t * head_dim + (g + 1) * rot_v]
             vr = rht_fwd(blk, v_mask)
             sq = sum(float(x) * float(x) for x in vr)
-            rms_raw = max(math.sqrt(sq / float(rot_v)), RMS_EPS)
+            rms_raw = max(_f32(math.sqrt(_f32(sq / float(rot_v)))), RMS_EPS)
             rms_h = f32_to_f16_bits(rms_raw)
             rms = max(f16_bits_to_f32(rms_h), RMS_EPS)
-            v_rms[t * n_groups + g] = rms_h
             inv_rms = _f32(1.0 / rms)
             base = t * (head_dim // 2) + g * (rot_v // 2)
+            dot_xc = 0.0
             for b in range(rot_v // 2):
                 lo = snap_lm4(_f32(vr[2 * b] * inv_rms))
                 hi = snap_lm4(_f32(vr[2 * b + 1] * inv_rms))
                 v_q[base + b] = lo | (hi << 4)
+                if refit:
+                    dot_xc += float(vr[2 * b]) * float(LM4_CENTROIDS[lo]) + float(vr[2 * b + 1]) * float(LM4_CENTROIDS[hi])
+            if refit:
+                s_ip = _f32(sq / dot_xc) if dot_xc > 1e-8 else rms_raw
+                s_ip = max(min(s_ip, _f32(rms_raw * 1.08)), _f32(rms_raw * 0.95))
+                s_ip = max(s_ip, RMS_EPS)
+                rms_h = f32_to_f16_bits(s_ip)
+            v_rms[t * n_groups + g] = rms_h
 
     return bytes(k_q), k_mu, k_rms, bytes(v_q), v_rms
 
@@ -228,6 +244,8 @@ def _compile_c_ref(repo_root: Path):
         ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint16),
     ]
     lib.s4x_kv_v1_ref_seal_page64.restype = ctypes.c_int
+    lib.s4x_kv_v1_ref_seal_page64_refit.argtypes = lib.s4x_kv_v1_ref_seal_page64.argtypes
+    lib.s4x_kv_v1_ref_seal_page64_refit.restype = ctypes.c_int
     lib.s4x_kv_v1_ref_unseal_page64.argtypes = [
         ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_uint16),
         ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint16), ctypes.c_int32,
@@ -323,7 +341,14 @@ def verify_vectors(vec_path: Path, repo_root: Path):
         assert lib.s4x_kv_v1_ref_seal_page64(c_kin, c_vin, head_dim, c_kq, c_kmu, c_krms, c_vq, c_vrms) == 0
         assert bytes(c_kq) == py_kq and bytes(c_vq) == py_vq
         assert list(c_kmu) == py_kmu and list(c_krms) == py_krms and list(c_vrms) == py_vrms
-        print(f"[PASS] {name}: C99 == Python == spec/kv_test_vectors_v1.json (0-bit mismatch)")
+
+        # Also verify S4X-KV v1 + Refit (+0 B): 0-bit parity C99 == Python, identical nibbles
+        r_kq, r_kmu, r_krms, r_vq, r_vrms = seal_page64(k_in, v_in, head_dim, refit=True)
+        assert r_kq == py_kq and r_vq == py_vq and r_kmu == py_kmu
+        assert lib.s4x_kv_v1_ref_seal_page64_refit(c_kin, c_vin, head_dim, c_kq, c_kmu, c_krms, c_vq, c_vrms) == 0
+        assert bytes(c_kq) == r_kq and bytes(c_vq) == r_vq
+        assert list(c_kmu) == r_kmu and list(c_krms) == r_krms and list(c_vrms) == r_vrms
+        print(f"[PASS] {name}: C99 == Python == spec/kv_test_vectors_v1.json (v1 + v1_Refit 0-bit mismatch)")
 
 
 if __name__ == "__main__":

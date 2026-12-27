@@ -272,7 +272,7 @@ __device__ __forceinline__ float warp_max_f32(float val) {
  *   blockIdx.y in [0, num_seal_pages * num_kv_heads)
  * Block: 128 threads (4 warps)
  */
-template <typename T>
+template <typename T, bool REFIT = false>
 __device__ __forceinline__ void seal_page64_impl(
     const T* __restrict__       k_in,
     const T* __restrict__       v_in,
@@ -349,6 +349,20 @@ __device__ __forceinline__ void seal_page64_impl(
             uint8_t lo = snap_lm4_dev(kr0 * inv_rms);
             uint8_t hi = snap_lm4_dev(kr1 * inv_rms);
 
+            if constexpr (REFIT) {
+                const float c_lut = lm4_centroid_scalar(lane & 15);
+                float c0 = __shfl_sync(0xFFFFFFFFu, c_lut, lo);
+                float c1 = __shfl_sync(0xFFFFFFFFu, c_lut, hi);
+                double dot_xc = warp_sum_f64((double)kr0 * (double)c0 + (double)kr1 * (double)c1);
+                float s_ip = (dot_xc > 1e-8) ? (float)(sq / dot_xc) : rms_raw;
+                float s_lo = rms_raw * 0.95f;
+                float s_hi = rms_raw * 1.08f;
+                if (s_ip < s_lo) s_ip = s_lo;
+                if (s_ip > s_hi) s_ip = s_hi;
+                if (s_ip < S4X_KV_V1_RMS_EPS) s_ip = S4X_KV_V1_RMS_EPS;
+                rms_h = __half_as_ushort(__float2half_rn(s_ip));
+            }
+
             dst_kq[(size_t)d * 32u + lane] = (uint8_t)(lo | (hi << 4));
             if (lane == 0) {
                 dst_kmu[d]  = mu_h;
@@ -393,9 +407,32 @@ __device__ __forceinline__ void seal_page64_impl(
             if (rms < S4X_KV_V1_RMS_EPS) rms = S4X_KV_V1_RMS_EPS;
 
             float inv_rms = __fdiv_rn(1.0f, rms);
-            uint8_t b0 = (uint8_t)(snap_lm4_dev(v0 * inv_rms) | (snap_lm4_dev(v1 * inv_rms) << 4));
-            uint8_t b1 = (uint8_t)(snap_lm4_dev(v2 * inv_rms) | (snap_lm4_dev(v3 * inv_rms) << 4));
+            uint8_t q0 = snap_lm4_dev(v0 * inv_rms);
+            uint8_t q1 = snap_lm4_dev(v1 * inv_rms);
+            uint8_t q2 = snap_lm4_dev(v2 * inv_rms);
+            uint8_t q3 = snap_lm4_dev(v3 * inv_rms);
+            uint8_t b0 = (uint8_t)(q0 | (q1 << 4));
+            uint8_t b1 = (uint8_t)(q2 | (q3 << 4));
             uint16_t packed = (uint16_t)b0 | ((uint16_t)b1 << 8);
+
+            if constexpr (REFIT) {
+                const float c_lut = lm4_centroid_scalar(lane & 15);
+                float c0 = __shfl_sync(0xFFFFFFFFu, c_lut, q0);
+                float c1 = __shfl_sync(0xFFFFFFFFu, c_lut, q1);
+                float c2 = __shfl_sync(0xFFFFFFFFu, c_lut, q2);
+                float c3 = __shfl_sync(0xFFFFFFFFu, c_lut, q3);
+                double dot_xc = warp_sum_f64(
+                    (double)v0 * (double)c0 + (double)v1 * (double)c1 +
+                    (double)v2 * (double)c2 + (double)v3 * (double)c3
+                );
+                float s_ip = (dot_xc > 1e-8) ? (float)(sq / dot_xc) : rms_raw;
+                float s_lo = rms_raw * 0.95f;
+                float s_hi = rms_raw * 1.08f;
+                if (s_ip < s_lo) s_ip = s_lo;
+                if (s_ip > s_hi) s_ip = s_hi;
+                if (s_ip < S4X_KV_V1_RMS_EPS) s_ip = S4X_KV_V1_RMS_EPS;
+                rms_h = __half_as_ushort(__float2half_rn(s_ip));
+            }
 
             reinterpret_cast<uint16_t*>(dst_vq)[lane] = packed;
             if (lane == 0) dst_vrms[g] = rms_h;
@@ -417,7 +454,22 @@ __device__ __forceinline__ void seal_page64_impl(
             if (rms < S4X_KV_V1_RMS_EPS) rms = S4X_KV_V1_RMS_EPS;
 
             float inv_rms = __fdiv_rn(1.0f, rms);
-            uint8_t b0 = (uint8_t)(snap_lm4_dev(v0 * inv_rms) | (snap_lm4_dev(v1 * inv_rms) << 4));
+            uint8_t q0 = snap_lm4_dev(v0 * inv_rms);
+            uint8_t q1 = snap_lm4_dev(v1 * inv_rms);
+            uint8_t b0 = (uint8_t)(q0 | (q1 << 4));
+            if constexpr (REFIT) {
+                const float c_lut = lm4_centroid_scalar(lane & 15);
+                float c0 = __shfl_sync(0xFFFFFFFFu, c_lut, q0);
+                float c1 = __shfl_sync(0xFFFFFFFFu, c_lut, q1);
+                double dot_xc = warp_sum_f64((double)v0 * (double)c0 + (double)v1 * (double)c1);
+                float s_ip = (dot_xc > 1e-8) ? (float)(sq / dot_xc) : rms_raw;
+                float s_lo = rms_raw * 0.95f;
+                float s_hi = rms_raw * 1.08f;
+                if (s_ip < s_lo) s_ip = s_lo;
+                if (s_ip > s_hi) s_ip = s_hi;
+                if (s_ip < S4X_KV_V1_RMS_EPS) s_ip = S4X_KV_V1_RMS_EPS;
+                rms_h = __half_as_ushort(__float2half_rn(s_ip));
+            }
             dst_vq[lane] = b0;
             if (lane == 0) dst_vrms[g] = rms_h;
         }
@@ -2655,7 +2707,49 @@ extern "C" __global__ void s4x_kv_v1_seal_page64_bf16(
     int32_t                           num_kv_heads,
     int32_t                           head_dim
 ) {
-    seal_page64_impl<__nv_bfloat16>(
+    seal_page64_impl<__nv_bfloat16, false>(
+        k_in, v_in, page_ids, num_seal_pages,
+        k_q, k_mu, k_rms, v_q, v_rms,
+        pool_num_pages, num_kv_heads, head_dim
+    );
+}
+
+extern "C" __global__ void s4x_kv_v1_seal_page64_refit_f16(
+    const __half* __restrict__  k_in,
+    const __half* __restrict__  v_in,
+    const int32_t* __restrict__ page_ids,
+    int32_t                     num_seal_pages,
+    uint8_t* __restrict__       k_q,
+    uint16_t* __restrict__      k_mu,
+    uint16_t* __restrict__      k_rms,
+    uint8_t* __restrict__       v_q,
+    uint16_t* __restrict__      v_rms,
+    int32_t                     pool_num_pages,
+    int32_t                     num_kv_heads,
+    int32_t                     head_dim
+) {
+    seal_page64_impl<__half, true>(
+        k_in, v_in, page_ids, num_seal_pages,
+        k_q, k_mu, k_rms, v_q, v_rms,
+        pool_num_pages, num_kv_heads, head_dim
+    );
+}
+
+extern "C" __global__ void s4x_kv_v1_seal_page64_refit_bf16(
+    const __nv_bfloat16* __restrict__ k_in,
+    const __nv_bfloat16* __restrict__ v_in,
+    const int32_t* __restrict__       page_ids,
+    int32_t                           num_seal_pages,
+    uint8_t* __restrict__             k_q,
+    uint16_t* __restrict__            k_mu,
+    uint16_t* __restrict__            k_rms,
+    uint8_t* __restrict__             v_q,
+    uint16_t* __restrict__            v_rms,
+    int32_t                           pool_num_pages,
+    int32_t                           num_kv_heads,
+    int32_t                           head_dim
+) {
+    seal_page64_impl<__nv_bfloat16, true>(
         k_in, v_in, page_ids, num_seal_pages,
         k_q, k_mu, k_rms, v_q, v_rms,
         pool_num_pages, num_kv_heads, head_dim
@@ -2839,6 +2933,46 @@ extern "C" cudaError_t s4x_kv_v1_sm86_seal_page64(
         );
     } else {
         s4x_kv_v1_seal_page64_bf16<<<grid, block, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(k_in),
+            static_cast<const __nv_bfloat16*>(v_in),
+            page_ids, num_seal_pages,
+            pool->k_q, pool->k_mu, pool->k_rms, pool->v_q, pool->v_rms,
+            pool->num_pages, pool->num_kv_heads, pool->head_dim
+        );
+    }
+    return cudaGetLastError();
+}
+
+extern "C" cudaError_t s4x_kv_v1_sm86_seal_page64_refit(
+    const void*             k_in,
+    const void*             v_in,
+    const int32_t*          page_ids,
+    int32_t                 num_seal_pages,
+    const s4x_kv_v1_pool_t* pool,
+    s4x_kv_v1_dtype_t       dtype,
+    cudaStream_t            stream
+) {
+    if (!is_valid_pool(pool)) return cudaErrorInvalidValue;
+    if (dtype != S4X_KV_DTYPE_F16 && dtype != S4X_KV_DTYPE_BF16) return cudaErrorInvalidValue;
+    if (num_seal_pages < 0) return cudaErrorInvalidValue;
+    if (num_seal_pages == 0) return cudaSuccess;
+    if (!k_in || !v_in || !page_ids) return cudaErrorInvalidValue;
+
+    const int32_t n_k_blocks = pool->head_dim / 32;
+    const int32_t n_v_blocks = 16 * (pool->head_dim / pool->rot_v);
+    const dim3 grid((unsigned)(n_k_blocks + n_v_blocks), (unsigned)(num_seal_pages * pool->num_kv_heads), 1u);
+    const dim3 block(128u, 1u, 1u);
+
+    if (dtype == S4X_KV_DTYPE_F16) {
+        s4x_kv_v1_seal_page64_refit_f16<<<grid, block, 0, stream>>>(
+            static_cast<const __half*>(k_in),
+            static_cast<const __half*>(v_in),
+            page_ids, num_seal_pages,
+            pool->k_q, pool->k_mu, pool->k_rms, pool->v_q, pool->v_rms,
+            pool->num_pages, pool->num_kv_heads, pool->head_dim
+        );
+    } else {
+        s4x_kv_v1_seal_page64_refit_bf16<<<grid, block, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(k_in),
             static_cast<const __nv_bfloat16*>(v_in),
             page_ids, num_seal_pages,

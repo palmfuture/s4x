@@ -5,13 +5,14 @@
  * Exports:
  *   1. Clean C-ABI host launchers:
  *      - s4x_kv_v1_sm86_seal_page64(...)
+ *      - s4x_kv_v1_sm86_seal_page64_refit(...)  [recommended +0 B empirical IP scale refit]
  *      - s4x_kv_v1_sm86_decode_num_splits(...)
  *      - s4x_kv_v1_sm86_decode_workspace_bytes(...)
  *      - s4x_kv_v1_sm86_paged_decode(...)
  *   2. Unmangled extern "C" __global__ PTX entrypoints (in s4x_kv_v1_sm86.cu)
  *      for direct CUDA Driver API launch (cuModuleGetFunction / cuLaunchKernel):
- *      - s4x_kv_v1_seal_page64_f16
- *      - s4x_kv_v1_seal_page64_bf16
+ *      - s4x_kv_v1_seal_page64_f16 / s4x_kv_v1_seal_page64_refit_f16
+ *      - s4x_kv_v1_seal_page64_bf16 / s4x_kv_v1_seal_page64_refit_bf16
  *      - s4x_kv_v1_paged_decode_f16
  *      - s4x_kv_v1_paged_decode_bf16
  *      - s4x_kv_v1_paged_decode_reduce_f16
@@ -42,6 +43,21 @@ extern "C" {
  *   stream:         CUDA stream
  */
 cudaError_t s4x_kv_v1_sm86_seal_page64(
+    const void*             k_in,
+    const void*             v_in,
+    const int32_t*          page_ids,
+    int32_t                 num_seal_pages,
+    const s4x_kv_v1_pool_t* pool,
+    s4x_kv_v1_dtype_t       dtype,
+    cudaStream_t            stream
+);
+
+/*
+ * Recommended +0 B drop-in seal (S4X-KV v1 + Refit):
+ * Identical wire format and decode kernels as s4x_kv_v1_sm86_seal_page64,
+ * with empirical inner-product scale refit folded into FP16 k_rms / v_rms.
+ */
+cudaError_t s4x_kv_v1_sm86_seal_page64_refit(
     const void*             k_in,
     const void*             v_in,
     const int32_t*          page_ids,

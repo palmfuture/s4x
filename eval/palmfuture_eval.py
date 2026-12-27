@@ -784,6 +784,21 @@ def _extract_python_completion(prompt: str, generated: str, entry_point: str) ->
     return prompt + body
 
 
+def _resolve_eos_token_ids(model, tokenizer):
+    """Preserve all model generation_config EOS IDs (e.g. <|eot|>, <|im_end|>, <end_of_turn>)."""
+    ids: List[int] = []
+    gc_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    if isinstance(gc_eos, int):
+        ids.append(gc_eos)
+    elif isinstance(gc_eos, (list, tuple)):
+        for x in gc_eos:
+            if x is not None and int(x) not in ids:
+                ids.append(int(x))
+    if tokenizer.eos_token_id is not None and int(tokenizer.eos_token_id) not in ids:
+        ids.append(int(tokenizer.eos_token_id))
+    return ids if len(ids) > 1 else (ids[0] if ids else None)
+
+
 @_no_grad()
 def run_humaneval(
     model,
@@ -828,6 +843,7 @@ def run_humaneval(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
+    eos_ids = _resolve_eos_token_ids(model, tokenizer)
     generations: List[str] = [""] * len(prompts)
     order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
     n_batches = (len(order) + batch_size - 1) // batch_size
@@ -841,7 +857,7 @@ def run_humaneval(
             do_sample=False,
             max_new_tokens=max_new_tokens,
             pad_token_id=tokenizer.pad_token_id,
-            eos_token_id=tokenizer.eos_token_id,
+            eos_token_id=eos_ids,
         )
         for bi, orig_i in enumerate(b_idx):
             generations[orig_i] = tokenizer.decode(out_ids[bi, in_len:], skip_special_tokens=(not has_ct))
@@ -906,6 +922,7 @@ def run_gsm8k(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
+    eos_ids = _resolve_eos_token_ids(model, tokenizer)
     generations: List[str] = [""] * len(prompts)
     order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
     n_batches = (len(order) + batch_size - 1) // batch_size
@@ -921,7 +938,7 @@ def run_gsm8k(
             stop_strings=["\nQuestion:", "\n\nQuestion:"],
             tokenizer=tokenizer,
             pad_token_id=tokenizer.pad_token_id,
-            eos_token_id=tokenizer.eos_token_id,
+            eos_token_id=eos_ids,
         )
         for bi, orig_i in enumerate(b_idx):
             generations[orig_i] = tokenizer.decode(out_ids[bi, in_len:], skip_special_tokens=True)

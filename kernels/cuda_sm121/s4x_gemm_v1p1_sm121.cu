@@ -1,5 +1,8 @@
 /*
- * S4X-RPQ v1.1 High-Performance Inference GEMM/GEMV Kernels for NVIDIA Ampere (sm_86)
+ * Copyright 2026 palmfuture labs / S4X Authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * S4X-RPQ v1.1 High-Performance Inference GEMM/GEMV Kernels for NVIDIA Blackwell GB10 (sm_121)
  * Normative v1.1 Specification:
  *   - V = 4, L = 14, H1 (1-mul SHA-256 sqrt-prime hash)
  *   - n_bins = 256  (256 B on-chip SMEM exact s8, zero L1 thrashing)   for 2.5 / 3.0 / 3.5 bpw
@@ -2155,14 +2158,31 @@ static cudaError_t dispatch_v1p1_impl(
             // sm_121 Small-Batch Multi-M TC Split-K (BM=16, BN=64, 4W) for M=2..32!
             mode = 8;
         } else if (M <= 64) {
-            mode = (N % 128 == 0) ? 3 : 2;
+            // Mode 2 (64x64) doubles CTAs on 48 SMs and wins for all N <= 8192; Mode 3 wins for wide N > 8192.
+            mode = (N > 8192 && (N % 128 == 0)) ? 3 : 2;
         } else if (M >= 256 && (ACT_MODE == 0 || OUT_S32)) {
-            // Mode 6 (256x128 16W) maximizes weight reuse; for tall-K small-N (N<=4096, K>=8192, M<=512),
-            // Mode 5 (256x64 8W) doubles CTAs (128 vs 64) on 48 SMs for +20% prefill speedup!
-            if (N % 128 == 0 && !(N <= 4096 && K >= 8192 && M <= 512)) mode = 6;
-            else mode = 5;
+            if (N <= 512) {
+                // Skinny N (e.g. Muse-Glimmer K/V 128x6656, 256x6656): Mode 2 (64x64) avoids 2-CTA under-occupancy!
+                mode = 2;
+            } else if (M <= 512) {
+                if constexpr (N_BINS == 1024 || F_BITS == 3) {
+                    mode = 5;
+                } else {
+                    mode = ((N <= 4096 || N >= 16384) && (N % 128 == 0) && K < 8192) ? 4 : 5;
+                }
+            } else {
+                // Large prefill (M > 512): Mode 4 for N<=4096 at 2.5/3.0b; Mode 5 for K>N; Mode 6 for K<=N.
+                if constexpr (N_BINS == 256 && F_BITS == 2) {
+                    if (N <= 4096 && (N % 128 == 0) && K < 8192) mode = 4;
+                    else if (K > N) mode = 5;
+                    else mode = (N % 128 == 0) ? 6 : 5;
+                } else {
+                    if (K > N) mode = 5;
+                    else mode = (N % 128 == 0) ? 6 : 5;
+                }
+            }
         } else {
-            mode = (N % 128 == 0) ? 4 : 5;
+            mode = (N <= 512) ? 2 : ((N % 128 == 0) ? 4 : 5);
         }
     }
     if constexpr (ACT_MODE >= 1 && !OUT_S32) {
@@ -2188,18 +2208,32 @@ static cudaError_t dispatch_v1p1_impl(
         int sk = split_k;
         if (sk <= 0) {
             int n_ctas = (N + 31) / 32;
-            // Target clean multiples of 48 SMs (384 = 8*48 or 576 = 12*48) while keeping sk compact
-            if (n_ctas >= 384) sk = 4;                         // 1536 CTAs = 32*48 SMs
-            else if (n_ctas == 128) sk = (K >= 8192) ? 6 : 6;  // 768 CTAs = 16*48 SMs
-            else {
+            // Target clean multiples of 48 SMs while saturating skinny-N shapes (128x6656, 256x6656)
+            if (n_ctas <= 16) {
+                // Raise Split-K cap up to 24 (wave-aligned on 48 SMs) for small N <= 512!
+                sk = (192 + n_ctas - 1) / n_ctas;
+                if (sk > 24) sk = 24;
+            } else if (n_ctas >= 512) {
+                sk = 1;                                        // >= 512 CTAs already saturates 48 SMs, skip reduce!
+            } else if (n_ctas >= 384) {
+                sk = 4;                                        // 1536 CTAs = 32*48 SMs
+            } else if (n_ctas == 128) {
+                sk = 6;                                        // 768 CTAs = 16*48 SMs
+            } else {
                 sk = (384 + n_ctas - 1) / n_ctas;
                 if (sk < 1) sk = 1;
                 if (sk > 8) sk = 8;
             }
-            if (sk > max_sk) sk = max_sk;
             if constexpr (!OUT_S32) {
-                if (d_ws == nullptr) sk = 1;
+                if (d_ws == nullptr) {
+                    sk = 1;
+                } else {
+                    int max_ws_sk = (M > 0) ? (64 / M) : 1;
+                    if (max_ws_sk < 1) max_ws_sk = 1;
+                    if (sk > max_ws_sk) sk = max_ws_sk;
+                }
             }
+            if (sk > max_sk) sk = max_sk;
         } else if (sk > max_sk) {
             sk = max_sk;
         }
@@ -2258,9 +2292,15 @@ static cudaError_t dispatch_v1p1_impl(
         int sk = split_k;
         if (sk <= 0) {
             if (d_ws != nullptr && !OUT_S32) {
-                if (base_ctas >= 192) sk = 2;      // 192*2 = 384 = 8*48 SMs
-                else if (base_ctas == 64) sk = (K >= 8192) ? 6 : 3; // 192 or 384 = exact multiple of 48 SMs!
-                else {
+                if (base_ctas <= 16) {
+                    // Saturate 48 SMs on skinny-N (e.g., 128x6656, 256x6656) up to 16 splits (clamped by 64/M)
+                    sk = (192 + base_ctas - 1) / base_ctas;
+                    if (sk > 16) sk = 16;
+                } else if (base_ctas >= 104) {
+                    sk = 2;
+                } else if (base_ctas >= 64) {
+                    sk = (K >= 6144 && M <= 8) ? 6 : ((M <= 8) ? 3 : 2);
+                } else {
                     sk = (192 + base_ctas - 1) / base_ctas;
                     if (sk < 1) sk = 1;
                     if (sk > 8) sk = 8;

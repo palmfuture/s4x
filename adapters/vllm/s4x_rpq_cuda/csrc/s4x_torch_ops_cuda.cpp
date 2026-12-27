@@ -247,11 +247,13 @@ torch::Tensor s4x_linear_v1p1_cuda(
     float *d_ws = nullptr;
     torch::Tensor ws_fallback;
     if (M <= 32 || force_mode == 1) {
-        int max_sk = std::max(1, static_cast<int>(K / 128));
-        int sk_alloc = (split_k > 0) ? std::min(split_k, max_sk) : std::min(8, max_sk);
-        if (M > 8 && split_k <= 0) {
-            sk_alloc = std::max(1, std::min(sk_alloc, 64 / static_cast<int>(M)));
-        }
+        const int max_sk = (act_mode == S4X_V1P1_ACT_B128)
+            ? std::max(1, static_cast<int>(K / 128))
+            : std::max(1, static_cast<int>(K / 64));
+        const int auto_max_sk = std::min(24, std::max(1, 64 / static_cast<int>(M)));
+        const int sk_alloc = (split_k > 0)
+            ? std::min(split_k, max_sk)
+            : std::min(auto_max_sk, max_sk);
         size_t need_ws = (size_t)sk_alloc * (size_t)M * (size_t)N;
         if (need_ws <= sc->cap_ws_f32) {
             d_ws = sc->d_ws_f32;

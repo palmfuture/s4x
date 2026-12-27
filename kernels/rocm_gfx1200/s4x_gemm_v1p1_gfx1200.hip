@@ -87,6 +87,26 @@ __device__ __forceinline__ void warp_fwht128_inreg(float &v0, float &v1, float &
     v2 *= INV_SQRT128; v3 *= INV_SQRT128;
 }
 
+__device__ __forceinline__ void warp_fwht64_inreg(float &v0, float &v1) {
+    float a0 = v0 + v1;
+    float a1 = v0 - v1;
+    v0 = a0;
+    v1 = a1;
+
+    const int lane = threadIdx.x & 31;
+    #pragma unroll
+    for (int off = 1; off < 32; off <<= 1) {
+        float o0 = __shfl_xor(v0, off, 32);
+        float o1 = __shfl_xor(v1, off, 32);
+        bool hi = (lane & off) != 0;
+        v0 = hi ? (o0 - v0) : (v0 + o0);
+        v1 = hi ? (o1 - v1) : (v1 + o1);
+    }
+    constexpr float INV_SQRT64 = 0.125f;
+    v0 *= INV_SQRT64;
+    v1 *= INV_SQRT64;
+}
+
 // ============================================================================
 // 3. S4X-RPQ v1.1 Decoder Primitives (Lean LDS + Coalesced F_BITS==3)
 // ============================================================================
@@ -372,7 +392,12 @@ s4x_v1p1_decode_gemv_kernel(
 
     const int k_tiles = K >> 6;
     const int sk_id = blockIdx.y;
-    int kt_per_split = (((k_tiles >> 1) + split_k - 1) / split_k) << 1;
+    int kt_per_split;
+    if constexpr (ACT_MODE == 1 && !OUT_S32) {
+        kt_per_split = (((k_tiles >> 1) + split_k - 1) / split_k) << 1;
+    } else {
+        kt_per_split = (k_tiles + split_k - 1) / split_k;
+    }
     int kt0 = sk_id * kt_per_split;
     int kt1 = min(kt0 + kt_per_split, k_tiles);
 
@@ -483,6 +508,15 @@ s4x_v1p1_decode_gemv_kernel(
                     }
                 }
             }
+        } else if constexpr (!OUT_S32 && ACT_MODE == 2) {
+            #pragma unroll
+            for (int m = 0; m < M_STATIC; ++m) {
+                if (m < M_dyn) {
+                    float sa = s_act[(size_t)m * k_tiles + kt];
+                    f_acc[m] += (float)i_acc[m] * sa;
+                    i_acc[m] = 0;
+                }
+            }
         }
     }
 
@@ -591,6 +625,43 @@ s4x_v1p1_decode_reduce_f16_kernel(
     out2[1] = __floats2half2_rn(v2, v3);
 }
 
+__global__ void __launch_bounds__(256)
+s4x_v1p1_decode_reduce_rht64_f16_kernel(
+    const float *__restrict__ ws_f32,
+    const int8_t *__restrict__ sign_v64,
+    const __half *__restrict__ bias,
+    __half *__restrict__ Y_out,
+    int M, int N, int split_k
+) {
+    const size_t sk_stride = (size_t)M * (size_t)N;
+    const int lane = threadIdx.x & 31;
+    const int warp_global = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int blocks_per_row = N >> 6;
+    if (warp_global >= M * blocks_per_row) return;
+    const int m = warp_global / blocks_per_row;
+    const int b = warp_global - m * blocks_per_row;
+    const int n_base = b * 64 + lane * 2;
+    const int base = m * N + n_base;
+
+    float2 s = *reinterpret_cast<const float2 *>(ws_f32 + base);
+    for (int k = 1; k < split_k; ++k) {
+        float2 v = *reinterpret_cast<const float2 *>(ws_f32 + (size_t)k * sk_stride + base);
+        s.x += v.x; s.y += v.y;
+    }
+    float v0 = s.x, v1 = s.y;
+    warp_fwht64_inreg(v0, v1);
+
+    const int8_t *sv = sign_v64 + lane * 2;
+    v0 *= (float)sv[0];
+    v1 *= (float)sv[1];
+    if (bias != nullptr) {
+        __half2 b01 = *reinterpret_cast<const __half2 *>(bias + n_base);
+        v0 += __half2float(__low2half(b01));
+        v1 += __half2float(__high2half(b01));
+    }
+    *reinterpret_cast<__half2 *>(Y_out + base) = __floats2half2_rn(v0, v1);
+}
+
 // ============================================================================
 // 5. Modes 2..6: RDNA 4 Native Wave32 WMMA INT8 (16x16x16 iu8) Pipelined Prefill
 //    - Swapped wmma(B, A): lane & 15 = m, lane >> 4 = n_half, vc[0..7] = C[m, n_half*8 + 0..7]
@@ -603,7 +674,7 @@ s4x_v1p1_decode_reduce_f16_kernel(
 template <
     int K_C, int F_BITS, int N_BINS,
     int BM, int BN, int WM, int WN, int NWARPS,
-    bool COOP_2W, int ACT_MODE, bool OUT_S32, bool FUSE_RHT_OUT
+    bool COOP_2W, int ACT_MODE, bool OUT_S32, int FUSE_RHT_OUT
 >
 __global__ void __launch_bounds__(NWARPS * 32)
 s4x_v1p1_prefill_wmma_kernel(
@@ -618,7 +689,8 @@ s4x_v1p1_prefill_wmma_kernel(
     int M, int N, int K
 ) {
     static_assert(BN == 64 || BN == 128, "BN must be 64 or 128");
-    static_assert(!FUSE_RHT_OUT || BN == 128, "Fused RHT-128 output requires BN == 128");
+    static_assert(FUSE_RHT_OUT != 1 || BN == 128, "Fused RHT-128 output requires BN == 128");
+    static_assert(FUSE_RHT_OUT != 2 || (BN == 64 || BN == 128), "Fused RHT-64 output requires BN == 64 or 128");
     constexpr int BK = 64;
     constexpr int NTHREADS = NWARPS * 32;
     constexpr int T_BYTES = (256 * K_C) / 8;
@@ -727,13 +799,13 @@ s4x_v1p1_prefill_wmma_kernel(
     __syncthreads();
 
     v8i acc[M_TILES][N_TILES];
-    float facc[(ACT_MODE == 1 && !OUT_S32) ? M_TILES : 1][(ACT_MODE == 1 && !OUT_S32) ? N_TILES : 1][8];
+    float facc[(ACT_MODE >= 1 && !OUT_S32) ? M_TILES : 1][(ACT_MODE >= 1 && !OUT_S32) ? N_TILES : 1][8];
     #pragma unroll
     for (int mi = 0; mi < M_TILES; ++mi) {
         #pragma unroll
         for (int ni = 0; ni < N_TILES; ++ni) {
             acc[mi][ni] = {0, 0, 0, 0, 0, 0, 0, 0};
-            if constexpr (ACT_MODE == 1 && !OUT_S32) {
+            if constexpr (ACT_MODE >= 1 && !OUT_S32) {
                 #pragma unroll
                 for (int i = 0; i < 8; ++i) facc[mi][ni][i] = 0.0f;
             }
@@ -859,6 +931,20 @@ s4x_v1p1_prefill_wmma_kernel(
                     }
                 }
             }
+        } else if constexpr (ACT_MODE == 2 && !OUT_S32) {
+            #pragma unroll
+            for (int mi = 0; mi < M_TILES; ++mi) {
+                int m_row = cta_m + warp_m * WM + mi * 16 + lane16;
+                float sa = (m_row < M) ? s_act[(size_t)m_row * k_tiles + kt] : 0.0f;
+                #pragma unroll
+                for (int ni = 0; ni < N_TILES; ++ni) {
+                    #pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        facc[mi][ni][i] += (float)acc[mi][ni][i] * sa;
+                    }
+                    acc[mi][ni] = {0, 0, 0, 0, 0, 0, 0, 0};
+                }
+            }
         }
 
         __syncthreads();
@@ -882,7 +968,7 @@ s4x_v1p1_prefill_wmma_kernel(
                 }
             }
         }
-    } else if constexpr (FUSE_RHT_OUT) {
+    } else if constexpr (FUSE_RHT_OUT == 1) {
         // Fused In-Epilogue RHT-128 Unrotation (BN == 128): reuses smem_raw (0 B extra LDS!)
         // s_epi[WARPS_M][16][132] = WARPS_M * 16 * 132 * 4 B (max 33,792 B for WARPS_M=4 <= 49 KiB!)
         float (*s_epi)[16][132] = reinterpret_cast<float (*)[16][132]>(smem_raw);
@@ -943,6 +1029,72 @@ s4x_v1p1_prefill_wmma_kernel(
                     __half2 *dst = reinterpret_cast<__half2 *>(Y_out + (size_t)gm * N + cta_n + lane * 4);
                     dst[0] = __floats2half2_rn(v0, v1);
                     dst[1] = __floats2half2_rn(v2, v3);
+                }
+            }
+            __syncthreads();
+        }
+    } else if constexpr (FUSE_RHT_OUT == 2) {
+        // Fused In-Epilogue RHT-64 Unrotation (BN == 64 or 128): reuses smem_raw (0 B extra LDS!)
+        float (*s_epi)[16][BN + 4] = reinterpret_cast<float (*)[16][BN + 4]>(smem_raw);
+        __half *Y_out = reinterpret_cast<__half *>(out_ptr);
+
+        const int8_t *sv = sign_v128 + lane * 2;
+        float sv0 = (float)sv[0], sv1 = (float)sv[1];
+
+        float sr_arr[N_TILES][8];
+        #pragma unroll
+        for (int ni = 0; ni < N_TILES; ++ni) {
+            int gn = cta_n + warp_n * WN + ni * 16 + kh * 8;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                sr_arr[ni][i] = (gn + i < N) ? s_row_eff[gn + i] : 0.0f;
+            }
+        }
+
+        constexpr int ROWS_PER_WN = 16 / WARPS_N;
+        constexpr int N_BLKS64 = BN / 64;
+        #pragma unroll
+        for (int mi = 0; mi < M_TILES; ++mi) {
+            int m_row = cta_m + warp_m * WM + mi * 16 + lane16;
+            float sa = 1.0f;
+            if constexpr (ACT_MODE == 0) {
+                sa = (m_row < M) ? s_act[m_row] : 0.0f;
+            }
+            #pragma unroll
+            for (int ni = 0; ni < N_TILES; ++ni) {
+                int n_local = warp_n * WN + ni * 16 + kh * 8;
+                float vals[8];
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    if constexpr (ACT_MODE == 0) vals[i] = (float)acc[mi][ni][i] * sa * sr_arr[ni][i];
+                    else vals[i] = facc[mi][ni][i] * sr_arr[ni][i];
+                }
+                *reinterpret_cast<float4 *>(&s_epi[warp_m][lane16][n_local + 0]) = make_float4(vals[0], vals[1], vals[2], vals[3]);
+                *reinterpret_cast<float4 *>(&s_epi[warp_m][lane16][n_local + 4]) = make_float4(vals[4], vals[5], vals[6], vals[7]);
+            }
+            __syncthreads();
+
+            #pragma unroll
+            for (int r_i = 0; r_i < ROWS_PER_WN; ++r_i) {
+                int r_local = warp_n * ROWS_PER_WN + r_i;
+                int gm = cta_m + warp_m * WM + mi * 16 + r_local;
+                if (gm < M) {
+                    #pragma unroll
+                    for (int blk = 0; blk < N_BLKS64; ++blk) {
+                        int blk_n = cta_n + blk * 64;
+                        if (blk_n < N) {
+                            float2 fv = *reinterpret_cast<const float2 *>(&s_epi[warp_m][r_local][blk * 64 + lane * 2]);
+                            float v0 = fv.x, v1 = fv.y;
+                            warp_fwht64_inreg(v0, v1);
+                            v0 *= sv0; v1 *= sv1;
+                            if (bias != nullptr) {
+                                __half2 b01 = *reinterpret_cast<const __half2 *>(bias + blk_n + lane * 2);
+                                v0 += __half2float(__low2half(b01));
+                                v1 += __half2float(__high2half(b01));
+                            }
+                            *reinterpret_cast<__half2 *>(Y_out + (size_t)gm * N + blk_n + lane * 2) = __floats2half2_rn(v0, v1);
+                        }
+                    }
                 }
             }
             __syncthreads();
@@ -1156,6 +1308,186 @@ s4x_v1p1_rht128_unrot_f16_kernel(
 }
 
 // ============================================================================
+// 6b. RHT-64 Fallback Kernels (FORMAT.md §4: K%64==0 / N%64==0)
+// ============================================================================
+
+__global__ void __launch_bounds__(256)
+s4x_v1p1_rht64_quant_b64_kernel(
+    const __half *__restrict__ X,
+    const int8_t *__restrict__ sign_u64,
+    int8_t *__restrict__ A_s8,
+    float *__restrict__ s_act,
+    int M, int K
+) {
+    const int lane = threadIdx.x & 31;
+    const int warp_global = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int blocks_per_row = K >> 6;
+    if (warp_global >= M * blocks_per_row) return;
+
+    const int m = warp_global / blocks_per_row;
+    const int b = warp_global - m * blocks_per_row;
+    const int base = m * K + b * 64 + lane * 2;
+
+    __half2 h01 = *reinterpret_cast<const __half2 *>(X + base);
+    const int8_t *su = sign_u64 + lane * 2;
+    float v0 = __half2float(__low2half(h01))  * (float)su[0];
+    float v1 = __half2float(__high2half(h01)) * (float)su[1];
+
+    warp_fwht64_inreg(v0, v1);
+
+    float amax = fmaxf(fabsf(v0), fabsf(v1));
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+    float scale = fmaxf(amax * (1.0f / 127.0f), 1e-8f);
+    float inv_s = (amax > 1e-8f) ? (127.0f / amax) : 0.0f;
+    if (lane == 0) s_act[warp_global] = scale;
+
+    int q0 = max(-127, min(127, __float2int_rn(v0 * inv_s)));
+    int q1 = max(-127, min(127, __float2int_rn(v1 * inv_s)));
+    *reinterpret_cast<uint16_t *>(A_s8 + base) =
+        (uint16_t)(((uint32_t)(uint8_t)(int8_t)q0) | ((uint32_t)(uint8_t)(int8_t)q1 << 8));
+}
+
+__global__ void __launch_bounds__(256)
+s4x_v1p1_rht64_quant_b128_kernel(
+    const __half *__restrict__ X,
+    const int8_t *__restrict__ sign_u64,
+    int8_t *__restrict__ A_s8,
+    float *__restrict__ s_act,
+    int M, int K
+) {
+    const int lane = threadIdx.x & 31;
+    const int warp_global = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int blocks_per_row = K >> 7;
+    if (warp_global >= M * blocks_per_row) return;
+
+    const int m = warp_global / blocks_per_row;
+    const int kb = warp_global - m * blocks_per_row;
+    const int base0 = m * K + kb * 128 + lane * 2;
+    const int base1 = base0 + 64;
+
+    const int8_t *su = sign_u64 + lane * 2;
+    float s0 = (float)su[0], s1 = (float)su[1];
+
+    __half2 h0 = *reinterpret_cast<const __half2 *>(X + base0);
+    __half2 h1 = *reinterpret_cast<const __half2 *>(X + base1);
+    float v0 = __half2float(__low2half(h0)) * s0, v1 = __half2float(__high2half(h0)) * s1;
+    float v2 = __half2float(__low2half(h1)) * s0, v3 = __half2float(__high2half(h1)) * s1;
+
+    warp_fwht64_inreg(v0, v1);
+    warp_fwht64_inreg(v2, v3);
+
+    float amax = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+    float scale = fmaxf(amax * (1.0f / 127.0f), 1e-8f);
+    float inv_s = (amax > 1e-8f) ? (127.0f / amax) : 0.0f;
+    if (lane == 0) s_act[warp_global] = scale;
+
+    int q0 = max(-127, min(127, __float2int_rn(v0 * inv_s)));
+    int q1 = max(-127, min(127, __float2int_rn(v1 * inv_s)));
+    int q2 = max(-127, min(127, __float2int_rn(v2 * inv_s)));
+    int q3 = max(-127, min(127, __float2int_rn(v3 * inv_s)));
+    *reinterpret_cast<uint16_t *>(A_s8 + base0) =
+        (uint16_t)(((uint32_t)(uint8_t)(int8_t)q0) | ((uint32_t)(uint8_t)(int8_t)q1 << 8));
+    *reinterpret_cast<uint16_t *>(A_s8 + base1) =
+        (uint16_t)(((uint32_t)(uint8_t)(int8_t)q2) | ((uint32_t)(uint8_t)(int8_t)q3 << 8));
+}
+
+__global__ void __launch_bounds__(256)
+s4x_v1p1_rht64_quant_tok_kernel(
+    const __half *__restrict__ X,
+    const int8_t *__restrict__ sign_u64,
+    int8_t *__restrict__ A_s8,
+    float *__restrict__ s_act,
+    int M, int K
+) {
+    const int m = blockIdx.x;
+    if (m >= M) return;
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int blocks_per_row = K >> 6;
+    __shared__ float s_wmax[8];
+
+    const int8_t *su = sign_u64 + lane * 2;
+    float s0 = (float)su[0], s1 = (float)su[1];
+
+    float local_max = 0.0f;
+    for (int b = warp; b < blocks_per_row; b += 8) {
+        int base = m * K + b * 64 + lane * 2;
+        __half2 h01 = *reinterpret_cast<const __half2 *>(X + base);
+        float v0 = __half2float(__low2half(h01))  * s0;
+        float v1 = __half2float(__high2half(h01)) * s1;
+        warp_fwht64_inreg(v0, v1);
+        local_max = fmaxf(local_max, fmaxf(fabsf(v0), fabsf(v1)));
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) local_max = fmaxf(local_max, __shfl_xor(local_max, off, 32));
+    if (lane == 0) s_wmax[warp] = local_max;
+    __syncthreads();
+    if (warp == 0) {
+        float w = (lane < 8) ? s_wmax[lane] : 0.0f;
+        #pragma unroll
+        for (int off = 4; off > 0; off >>= 1) w = fmaxf(w, __shfl_xor(w, off, 32));
+        if (lane == 0) {
+            s_wmax[0] = w;
+            s_act[m] = fmaxf(w * (1.0f / 127.0f), 1e-8f);
+        }
+    }
+    __syncthreads();
+    float amax = s_wmax[0];
+    float inv_s = (amax > 1e-8f) ? (127.0f / amax) : 0.0f;
+
+    for (int b = warp; b < blocks_per_row; b += 8) {
+        int base = m * K + b * 64 + lane * 2;
+        __half2 h01 = *reinterpret_cast<const __half2 *>(X + base);
+        float v0 = __half2float(__low2half(h01))  * s0;
+        float v1 = __half2float(__high2half(h01)) * s1;
+        warp_fwht64_inreg(v0, v1);
+        int q0 = max(-127, min(127, __float2int_rn(v0 * inv_s)));
+        int q1 = max(-127, min(127, __float2int_rn(v1 * inv_s)));
+        *reinterpret_cast<uint16_t *>(A_s8 + base) =
+            (uint16_t)(((uint32_t)(uint8_t)(int8_t)q0) | ((uint32_t)(uint8_t)(int8_t)q1 << 8));
+    }
+}
+
+__global__ void __launch_bounds__(256)
+s4x_v1p1_rht64_unrot_f16_kernel(
+    const __half *__restrict__ Y_rot,
+    const int8_t *__restrict__ sign_v64,
+    const __half *__restrict__ bias,
+    __half *__restrict__ Y_out,
+    int M, int N
+) {
+    const int lane = threadIdx.x & 31;
+    const int warp_global = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int blocks_per_row = N >> 6;
+    if (warp_global >= M * blocks_per_row) return;
+
+    const int m = warp_global / blocks_per_row;
+    const int b = warp_global - m * blocks_per_row;
+    const int n_base = b * 64 + lane * 2;
+    const int base = m * N + n_base;
+
+    __half2 h01 = *reinterpret_cast<const __half2 *>(Y_rot + base);
+    float v0 = __half2float(__low2half(h01));
+    float v1 = __half2float(__high2half(h01));
+
+    warp_fwht64_inreg(v0, v1);
+
+    const int8_t *sv = sign_v64 + lane * 2;
+    v0 *= (float)sv[0];
+    v1 *= (float)sv[1];
+    if (bias != nullptr) {
+        __half2 b01 = *reinterpret_cast<const __half2 *>(bias + n_base);
+        v0 += __half2float(__low2half(b01));
+        v1 += __half2float(__high2half(b01));
+    }
+    *reinterpret_cast<__half2 *>(Y_out + base) = __floats2half2_rn(v0, v1);
+}
+
+// ============================================================================
 // 7. Host Table Management & Dispatchers
 // ============================================================================
 
@@ -1184,11 +1516,11 @@ extern "C" hipError_t s4x_v1p1_gfx1200_free_tables(s4x_v1p1_gfx1200_tables_t *tb
     return hipSuccess;
 }
 
-template <int K_C, int F_BITS, int N_BINS, int ACT_MODE, bool OUT_S32>
+template <int K_C, int F_BITS, int N_BINS, int ACT_MODE, bool OUT_S32, int RHT_OUT_BLK>
 static hipError_t dispatch_v1p1_impl(
     const int8_t *d_A, const float *d_s_act, const uint8_t *d_q_data,
     const float *d_s_row_eff, const s4x_v1p1_gfx1200_tables_t *tbls,
-    const int8_t *d_sign_v128, const __half *d_bias,
+    const int8_t *d_sign_v, const __half *d_bias,
     void *d_out, float *d_ws,
     int M, int N, int K, int force_mode, int split_k, hipStream_t stream
 ) {
@@ -1205,8 +1537,12 @@ static hipError_t dispatch_v1p1_impl(
 
     const int8_t *d_tbl = (N_BINS == 256) ? tbls->d_tbl_256 : tbls->d_tbl_1024;
     if (!d_tbl) return hipErrorInvalidValue;
-    const bool want_rht_out = (!OUT_S32 && d_sign_v128 != nullptr);
-    if (want_rht_out && (N & 127) != 0) return hipErrorInvalidValue;
+    const bool want_rht_out = (!OUT_S32 && d_sign_v != nullptr);
+    if constexpr (RHT_OUT_BLK == 128) {
+        if (want_rht_out && (N & 127) != 0) return hipErrorInvalidValue;
+    } else if constexpr (RHT_OUT_BLK == 64) {
+        if (want_rht_out && (N & 63) != 0) return hipErrorInvalidValue;
+    }
 
     int mode = force_mode;
     if (mode == 0) {
@@ -1216,12 +1552,12 @@ static hipError_t dispatch_v1p1_impl(
         else if (M >= 256 && (ACT_MODE == 0 || OUT_S32)) mode = 5;
         else mode = (N % 128 == 0) ? 4 : 5;
     }
-    if constexpr (ACT_MODE == 1 && !OUT_S32) {
-        if (mode == 6) mode = 4;
+    if constexpr (ACT_MODE >= 1 && !OUT_S32) {
+        if (mode == 6) mode = (N % 128 == 0) ? 4 : 5;
     }
 
     if (mode == 1) {
-        int max_sk = K / 128;
+        int max_sk = (ACT_MODE == 1 && !OUT_S32) ? (K / 128) : (K / 64);
         if (max_sk < 1) max_sk = 1;
         int sk = split_k;
         if (sk <= 0) {
@@ -1262,9 +1598,15 @@ static hipError_t dispatch_v1p1_impl(
         if constexpr (!OUT_S32) {
             if (use_ws) {
                 if (want_rht_out) {
-                    int total_blocks = M * (N >> 7);
-                    s4x_v1p1_decode_reduce_f16_kernel<<<(total_blocks + 7) / 8, 256, 0, stream>>>(
-                        d_ws, d_sign_v128, d_bias, reinterpret_cast<__half *>(d_out), M, N, sk);
+                    if constexpr (RHT_OUT_BLK == 64) {
+                        int total_blocks = M * (N >> 6);
+                        s4x_v1p1_decode_reduce_rht64_f16_kernel<<<(total_blocks + 7) / 8, 256, 0, stream>>>(
+                            d_ws, d_sign_v, d_bias, reinterpret_cast<__half *>(d_out), M, N, sk);
+                    } else {
+                        int total_blocks = M * (N >> 7);
+                        s4x_v1p1_decode_reduce_f16_kernel<<<(total_blocks + 7) / 8, 256, 0, stream>>>(
+                            d_ws, d_sign_v, d_bias, reinterpret_cast<__half *>(d_out), M, N, sk);
+                    }
                 } else {
                     int quads = (M * N) >> 2;
                     s4x_v1p1_decode_reduce_f16_kernel<<<(quads + 255) / 256, 256, 0, stream>>>(
@@ -1276,82 +1618,97 @@ static hipError_t dispatch_v1p1_impl(
     }
 
     const __half *direct_bias = (!OUT_S32 && !want_rht_out) ? d_bias : nullptr;
+    constexpr int FUSE_MODE = (RHT_OUT_BLK == 64) ? 2 : 1;
 
-    // Mode 2: 64x64, 8W (256 threads), COOP_2W, LDS = 17 KiB
+    // Mode 2: 64x64, 8W (256 threads), COOP_2W, LDS = 17 KiB (Fused RHT-64 when RHT_OUT_BLK==64!)
     if (mode == 2) {
         dim3 grid((N + 63) / 64, (M + 63) / 64);
         size_t sb = (size_t)2 * 64 * 64 + 2 * 64 * 64 + N_BINS;
-        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 64, 32, 16, 8, true, ACT_MODE, OUT_S32, false>
-            <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
-        if constexpr (!OUT_S32) {
+        if constexpr (!OUT_S32 && RHT_OUT_BLK == 64) {
             if (want_rht_out) {
-                return s4x_v1p1_gfx1200_rht128_unrot_f16(reinterpret_cast<__half *>(d_out), d_sign_v128, d_bias, reinterpret_cast<__half *>(d_out), M, N, stream);
+                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 64, 32, 16, 8, true, ACT_MODE, false, 2>
+                    <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v, d_bias, d_out, M, N, K);
+                return hipGetLastError();
+            }
+        }
+        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 64, 32, 16, 8, true, ACT_MODE, OUT_S32, 0>
+            <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
+        if constexpr (!OUT_S32 && RHT_OUT_BLK == 128) {
+            if (want_rht_out) {
+                return s4x_v1p1_gfx1200_rht128_unrot_f16(reinterpret_cast<__half *>(d_out), d_sign_v, d_bias, reinterpret_cast<__half *>(d_out), M, N, stream);
             }
         }
         return hipGetLastError();
     }
 
-    // Mode 3: 64x128, 8W (256 threads), LDS = 25 KiB, Fused RHT-128 Epilogue
+    // Mode 3: 64x128, 8W (256 threads), LDS = 25 KiB, Fused RHT-128 / RHT-64 Epilogue
     if (mode == 3) {
         dim3 grid((N + 127) / 128, (M + 63) / 64);
         size_t sb = (size_t)2 * 64 * 64 + 2 * 128 * 64 + N_BINS;
         if constexpr (!OUT_S32) {
             if (want_rht_out) {
-                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, false, ACT_MODE, false, true>
-                    <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K);
+                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, false, ACT_MODE, false, FUSE_MODE>
+                    <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v, d_bias, d_out, M, N, K);
                 return hipGetLastError();
             }
         }
-        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, false, ACT_MODE, OUT_S32, false>
+        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 64, 128, 32, 32, 8, false, ACT_MODE, OUT_S32, 0>
             <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
         return hipGetLastError();
     }
 
-    // Mode 4: 128x128, 16W (512 threads, WM=32, WN=32), COOP_2W, LDS = 33.0 KiB, Fused RHT-128 Epilogue
+    // Mode 4: 128x128, 16W (512 threads, WM=32, WN=32), COOP_2W, LDS = 33.0 KiB, Fused RHT-128 / RHT-64 Epilogue
     if (mode == 4) {
         dim3 grid((N + 127) / 128, (M + 127) / 128);
         size_t sb = (size_t)2 * 128 * 64 + 2 * 128 * 64 + N_BINS;
         if constexpr (!OUT_S32) {
             if (want_rht_out) {
-                size_t sb_epi = (size_t)4 * 16 * 132 * sizeof(float); // 33,792 B for s_epi[4][16][132]
+                size_t sb_epi = (size_t)4 * 16 * 132 * sizeof(float);
                 size_t sb_use = (sb_epi > sb) ? sb_epi : sb;
-                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 128, 128, 32, 32, 16, true, ACT_MODE, false, true>
-                    <<<grid, 512, sb_use, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K);
+                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 128, 128, 32, 32, 16, true, ACT_MODE, false, FUSE_MODE>
+                    <<<grid, 512, sb_use, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v, d_bias, d_out, M, N, K);
                 return hipGetLastError();
             }
         }
-        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 128, 128, 32, 32, 16, true, ACT_MODE, OUT_S32, false>
+        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 128, 128, 32, 32, 16, true, ACT_MODE, OUT_S32, 0>
             <<<grid, 512, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
         return hipGetLastError();
     }
 
-    // Mode 5: 256x64, 8W (256 threads, WM=64, WN=32), COOP_2W, LDS = 41 KiB
+    // Mode 5: 256x64, 8W (256 threads, WM=64, WN=32), COOP_2W, LDS = 41 KiB (Fused RHT-64 when RHT_OUT_BLK==64!)
     if (mode == 5) {
         dim3 grid((N + 63) / 64, (M + 255) / 256);
         size_t sb = (size_t)2 * 256 * 64 + 2 * 64 * 64 + N_BINS;
-        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 64, 64, 32, 8, true, ACT_MODE, OUT_S32, false>
-            <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
-        if constexpr (!OUT_S32) {
+        if constexpr (!OUT_S32 && RHT_OUT_BLK == 64) {
             if (want_rht_out) {
-                return s4x_v1p1_gfx1200_rht128_unrot_f16(reinterpret_cast<__half *>(d_out), d_sign_v128, d_bias, reinterpret_cast<__half *>(d_out), M, N, stream);
+                s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 64, 64, 32, 8, true, ACT_MODE, false, 2>
+                    <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v, d_bias, d_out, M, N, K);
+                return hipGetLastError();
+            }
+        }
+        s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 64, 64, 32, 8, true, ACT_MODE, OUT_S32, 0>
+            <<<grid, 256, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
+        if constexpr (!OUT_S32 && RHT_OUT_BLK == 128) {
+            if (want_rht_out) {
+                return s4x_v1p1_gfx1200_rht128_unrot_f16(reinterpret_cast<__half *>(d_out), d_sign_v, d_bias, reinterpret_cast<__half *>(d_out), M, N, stream);
             }
         }
         return hipGetLastError();
     }
 
-    // Mode 6: 256x128, 16W (512 threads, WM=64, WN=32), COOP_2W, LDS = 49 KiB, Fused RHT-128 Epilogue
+    // Mode 6: 256x128, 16W (512 threads, WM=64, WN=32), COOP_2W, LDS = 49 KiB, Fused RHT-128 / RHT-64 Epilogue
     if (mode == 6) {
         if constexpr (ACT_MODE == 0 || OUT_S32) {
             dim3 grid((N + 127) / 128, (M + 255) / 256);
             size_t sb = (size_t)2 * 256 * 64 + 2 * 128 * 64 + N_BINS;
             if constexpr (!OUT_S32) {
                 if (want_rht_out) {
-                    s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, true, 0, false, true>
-                        <<<grid, 512, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v128, d_bias, d_out, M, N, K);
+                    s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, true, 0, false, FUSE_MODE>
+                        <<<grid, 512, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, d_sign_v, d_bias, d_out, M, N, K);
                     return hipGetLastError();
                 }
             }
-            s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, true, 0, OUT_S32, false>
+            s4x_v1p1_prefill_wmma_kernel<K_C, F_BITS, N_BINS, 256, 128, 64, 32, 16, true, 0, OUT_S32, 0>
                 <<<grid, 512, sb, stream>>>(d_A, d_s_act, d_q_data, d_s_row_eff, d_tbl, nullptr, direct_bias, d_out, M, N, K);
             return hipGetLastError();
         }
@@ -1359,12 +1716,12 @@ static hipError_t dispatch_v1p1_impl(
     return hipErrorInvalidValue;
 }
 
-#define DISPATCH_V1P1_RATE(ACT_M, OUT32) \
+#define DISPATCH_V1P1_RATE(ACT_M, OUT32, RHT_BLK) \
     switch (rate) { \
-        case S4X_V1P1_RATE_2P5: return dispatch_v1p1_impl<2, 2,  256, ACT_M, OUT32>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v128, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
-        case S4X_V1P1_RATE_3P0: return dispatch_v1p1_impl<4, 2,  256, ACT_M, OUT32>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v128, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
-        case S4X_V1P1_RATE_3P5: return dispatch_v1p1_impl<2, 3,  256, ACT_M, OUT32>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v128, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
-        case S4X_V1P1_RATE_4P0: return dispatch_v1p1_impl<4, 3, 1024, ACT_M, OUT32>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v128, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
+        case S4X_V1P1_RATE_2P5: return dispatch_v1p1_impl<2, 2,  256, ACT_M, OUT32, RHT_BLK>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
+        case S4X_V1P1_RATE_3P0: return dispatch_v1p1_impl<4, 2,  256, ACT_M, OUT32, RHT_BLK>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
+        case S4X_V1P1_RATE_3P5: return dispatch_v1p1_impl<2, 3,  256, ACT_M, OUT32, RHT_BLK>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
+        case S4X_V1P1_RATE_4P0: return dispatch_v1p1_impl<4, 3, 1024, ACT_M, OUT32, RHT_BLK>(d_A, d_s_act, d_q_data, d_s_row_eff, tbls, d_sign_v, d_bias, d_out, d_ws, M, N, K, force_mode, split_k, stream); \
         default: return hipErrorInvalidValue; \
     }
 
@@ -1381,11 +1738,11 @@ extern "C" hipError_t s4x_v1p1_gfx1200_gemm_s32(
 ) {
     const float *d_s_act = nullptr;
     const float *d_s_row_eff = nullptr;
-    const int8_t *d_sign_v128 = nullptr;
+    const int8_t *d_sign_v = nullptr;
     const __half *d_bias = nullptr;
     void *d_out = d_C_s32;
     float *d_ws = nullptr;
-    DISPATCH_V1P1_RATE(0, true);
+    DISPATCH_V1P1_RATE(0, true, 128);
 }
 
 extern "C" hipError_t s4x_v1p1_gfx1200_gemm_f16(
@@ -1405,12 +1762,43 @@ extern "C" hipError_t s4x_v1p1_gfx1200_gemm_f16(
     float *d_workspace_f32,
     hipStream_t stream
 ) {
+    const int8_t *d_sign_v = d_sign_v128;
     void *d_out = d_Y_f16;
     float *d_ws = d_workspace_f32;
     if (act_mode == S4X_V1P1_ACT_TOK) {
-        DISPATCH_V1P1_RATE(0, false);
+        DISPATCH_V1P1_RATE(0, false, 128);
     } else if (act_mode == S4X_V1P1_ACT_B128) {
-        DISPATCH_V1P1_RATE(1, false);
+        DISPATCH_V1P1_RATE(1, false, 128);
+    }
+    return hipErrorInvalidValue;
+}
+
+extern "C" hipError_t s4x_v1p1_gfx1200_gemm_f16_rht64(
+    const int8_t *d_A,
+    const float *d_s_act,
+    const uint8_t *d_q_data,
+    const float *d_s_row_eff,
+    const s4x_v1p1_gfx1200_tables_t *tbls,
+    const int8_t *d_sign_v64,
+    const __half *d_bias,
+    __half *d_Y_f16,
+    int M, int N, int K,
+    s4x_v1p1_rate_t rate,
+    s4x_v1p1_act_mode_t act_mode,
+    int force_mode,
+    int split_k,
+    float *d_workspace_f32,
+    hipStream_t stream
+) {
+    const int8_t *d_sign_v = d_sign_v64;
+    void *d_out = d_Y_f16;
+    float *d_ws = d_workspace_f32;
+    if (act_mode == S4X_V1P1_ACT_TOK) {
+        DISPATCH_V1P1_RATE(0, false, 64);
+    } else if (act_mode == S4X_V1P1_ACT_B128) {
+        DISPATCH_V1P1_RATE(1, false, 64);
+    } else if (act_mode == S4X_V1P1_ACT_B64) {
+        DISPATCH_V1P1_RATE(2, false, 64);
     }
     return hipErrorInvalidValue;
 }
@@ -1453,5 +1841,51 @@ extern "C" hipError_t s4x_v1p1_gfx1200_rht128_unrot_f16(
     int total_blocks = M * (N >> 7);
     int grid = (total_blocks + 7) / 8;
     s4x_v1p1_rht128_unrot_f16_kernel<<<grid, 256, 0, stream>>>(d_Y_rot, d_sign_v128, d_bias, d_Y_out, M, N);
+    return hipGetLastError();
+}
+
+extern "C" hipError_t s4x_v1p1_gfx1200_fused_rht64_quant_a8(
+    const __half *d_X_f16,
+    const int8_t *d_sign_u64,
+    int8_t *d_A_s8,
+    float *d_s_act,
+    int M, int K,
+    s4x_v1p1_act_mode_t act_mode,
+    hipStream_t stream
+) {
+    if (!d_X_f16 || !d_sign_u64 || !d_A_s8 || !d_s_act || M <= 0 || K <= 0 || (K & 63) != 0) {
+        return hipErrorInvalidValue;
+    }
+    if (act_mode == S4X_V1P1_ACT_B64) {
+        int total_blocks = M * (K >> 6);
+        int grid = (total_blocks + 7) / 8;
+        s4x_v1p1_rht64_quant_b64_kernel<<<grid, 256, 0, stream>>>(d_X_f16, d_sign_u64, d_A_s8, d_s_act, M, K);
+    } else if (act_mode == S4X_V1P1_ACT_B128) {
+        if ((K & 127) != 0) return hipErrorInvalidValue;
+        int total_blocks = M * (K >> 7);
+        int grid = (total_blocks + 7) / 8;
+        s4x_v1p1_rht64_quant_b128_kernel<<<grid, 256, 0, stream>>>(d_X_f16, d_sign_u64, d_A_s8, d_s_act, M, K);
+    } else if (act_mode == S4X_V1P1_ACT_TOK) {
+        s4x_v1p1_rht64_quant_tok_kernel<<<M, 256, 0, stream>>>(d_X_f16, d_sign_u64, d_A_s8, d_s_act, M, K);
+    } else {
+        return hipErrorInvalidValue;
+    }
+    return hipGetLastError();
+}
+
+extern "C" hipError_t s4x_v1p1_gfx1200_rht64_unrot_f16(
+    const __half *d_Y_rot,
+    const int8_t *d_sign_v64,
+    const __half *d_bias,
+    __half *d_Y_out,
+    int M, int N,
+    hipStream_t stream
+) {
+    if (!d_Y_rot || !d_sign_v64 || !d_Y_out || M <= 0 || N <= 0 || (N & 63) != 0) {
+        return hipErrorInvalidValue;
+    }
+    int total_blocks = M * (N >> 6);
+    int grid = (total_blocks + 7) / 8;
+    s4x_v1p1_rht64_unrot_f16_kernel<<<grid, 256, 0, stream>>>(d_Y_rot, d_sign_v64, d_bias, d_Y_out, M, N);
     return hipGetLastError();
 }

@@ -68,7 +68,7 @@ All 4 modified CUDA kernel files compile with **0 B stack frame, 0 B spill store
 
 ## 3. AMD `ROCm gfx1200` (RX 9060 XT) Static Dispatch Audit (Roadmap — Unmodified)
 
-> **Status:** Static source audit only; production RX 9060 XT host was kept untouched, so no uncompiled `.hip` changes are included in this PR.
+> **Status:** Static source audit only for Muse-Glimmer skinny-N / GQA-16 dispatch; production RX 9060 XT host was kept untouched, so no uncompiled Muse-Glimmer `.hip` dispatch changes are included in this PR (only the previously RX 9060 XT-verified Weight `RHT-64` fallback `ACT_B64` kernel sync is included).
 
 1. **Weight GEMM (`kernels/rocm_gfx1200/s4x_gemm_v1p1_gfx1200.hip:1214-1236`):**
    - For skinny `k_proj`/`v_proj` (`N=256` TP=1, `N=128` TP=2), Mode 1 (`grid.x = (N+31)/32`) with `target_sk = 8` launches only `64` / `32` workgroups across 32 CUs (`2`–`1` WG/CU). Adding an explicit workspace-size query API and raising `target_sk` to `24–32` for `N <= 256` will saturate all 32 CUs.

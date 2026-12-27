@@ -5,7 +5,7 @@ PYTHON ?= python3
 CUDA_ARCH ?= sm_86
 ROCM_ARCH ?= gfx1200
 
-.PHONY: test ref-test test-kv test-quantizer cuda-sm86 verify-sm86 cuda-kv-sm86 verify-kv-sm86 cuda-sm121 ptx-kv-sm86 ptx-kv-sm120 rocm-gfx1200 verify-gfx1200 rocm-kv-gfx1200 verify-kv-gfx1200 clean
+.PHONY: test ref-test test-kv test-quantizer cuda-sm86 verify-sm86 cuda-kv-sm86 verify-kv-sm86 cuda-sm121 cuda-sm121-libs ptx-kv-sm86 ptx-kv-sm120 rocm-gfx1200 verify-gfx1200 rocm-kv-gfx1200 verify-kv-gfx1200 clean
 
 test: ref-test test-kv test-quantizer
 
@@ -48,7 +48,20 @@ cuda-kv-sm86:
 verify-kv-sm86: cuda-kv-sm86
 	./build/s4x_kv_bench_v1_sm86 --verify
 
-cuda-sm121:
+cuda-sm121-libs:
+	mkdir -p build
+	$(NVCC) -O3 -std=c++17 -gencode arch=compute_121,code=sm_121 --ptxas-options=-v \
+		-Ireference -Ikernels -Ikernels/cuda_sm86 -Ikernels/cuda_sm121 \
+		--compiler-options -fPIC -shared \
+		kernels/cuda_sm121/s4x_gemm_v1p1_sm121.cu reference/s4x_ref_decoder_v1p1.c \
+		-lm -o build/libs4x_gemm_v1p1_sm121.so
+	$(NVCC) -O3 -std=c++17 -gencode arch=compute_121,code=sm_121 --ptxas-options=-v \
+		-Ireference -Ikernels -Ikernels/cuda_sm86 -Ikernels/cuda_sm121 \
+		--compiler-options -fPIC -shared \
+		kernels/cuda_sm121/s4x_kv_v1_sm121.cu reference/s4x_kv_ref_v1.c \
+		-lm -o build/libs4x_kv_v1_sm121.so
+
+cuda-sm121: cuda-sm121-libs
 	mkdir -p build
 	$(NVCC) -O3 -std=c++17 -gencode arch=compute_121,code=sm_121 --ptxas-options=-v \
 		-Ireference -Ikernels -Ikernels/cuda_sm86 -Ikernels/cuda_sm121 \

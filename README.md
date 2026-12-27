@@ -2,9 +2,11 @@
 
 **Stratified Random-Phase Vector Trellis Quantization, 4-bit Rotated KV Cache & Zero-SFU GPU Inference Kernels**
 
+> **Status:** Early preview. Tested on NVIDIA RTX 30 (`sm_86`), GB10 (`sm_121`), and AMD RDNA 4 (`gfx1200`). Benchmarks and APIs may change.
+
 `S4X` is a clean-room LLM compression and GPU kernel family combining:
 - **`S4X-RPQ` (`s4x-rpq-v1.1`):** Sub-4-bit (`2.5–4.0 bpw`) weight quantization with **0 SFU instructions** and hardware-native `INT8` Tensor Core / WMMA execution.
-- **`S4X-KV` (`s4x-kv-v1`):** Online **`4.41 bpw` (`3.63x` vs BF16 @16K; `4.3125 bpw` / `3.71x` core sealed pages)** Paged KV Cache compression that beats `FP8`/`INT8` on 3K multi-domain eval (`KL 0.00155` vs `0.00211`, `Top-1 98.56%` vs `98.17%`), matches `FP8`/`BF16` perplexity on `4K–16K` (`2.9552` vs `2.9538`/`2.9442`) with `6.3x–10.0x` lower KL than `NVFP4_b16` at nearly half the memory of `FP8`, and runs **`2.0x – 3.6x` faster than `BF16` decode** on both NVIDIA and AMD GPUs, with adapters for **`vLLM V1`** and **`TensorFold`**.
+- **`S4X-KV` (`s4x-kv-v1`):** Online **`4.41 bpw` (`3.63x` vs BF16 @16K; `4.3125 bpw` / `3.71x` core sealed pages)** Paged KV Cache compression that beats `FP8`/`INT8` on 3K multi-domain eval (`KL 0.00155` vs `0.00211`, `Top-1 98.56%` vs `98.17%`), while on longer `4K–16K` contexts `FP8` leads on KL (`4K: 0.00447` vs `0.00227`; `16K: 0.00618` vs `0.00249`) and `S4X-KV` matches `FP8`/`BF16` perplexity (`2.9552` vs `2.9538`/`2.9442`) with `6.3x–10.0x` lower KL than `NVFP4_b16` at nearly half the memory of `FP8`. Runs **`2.0x – 3.6x` faster than `BF16` decode in isolated kernel microbenchmarks** on NVIDIA and AMD GPUs (E2E throughput requires CUDA/HIP Graphs; eager dispatch is slower), with adapters for **`vLLM V1`** and **`TensorFold`** (plus the distinct per-token `D=256` SparseMQA variant **`S4X-KV4`** in [`spec/KV_FORMAT.md`](spec/KV_FORMAT.md#6-s4x-kv4-d--256-sparse-mqa-variant--distinct-from-s4x-kv-v1)).
 
 ---
 
@@ -14,7 +16,7 @@
 - **4D Tail-Biting Vector Trellis (`V = 4`, `L = 14`, `0`-bit tail overhead):** Each 1,024-weight (`16 × 64`) strip supports `O(1)` parallel warp decoding via a single-multiply SHA-256 fractional sqrt-prime mixer (`H1`) and coalesced `uint4` loads.
 - **Two-Sided Orthogonal Rotation (`RHT-128`) with Fused Epilogue:** Input rotation + dynamic `INT8` quantization (`a8_tok` / `a8_b128`) and in-register output unrotation cut end-to-end rotation overhead to **`+1.3% – 5.7%`** on large GEMMs.
 - **Single Checkpoint Across GPUs & Tensor Parallelism:** `256 B`-aligned `.safetensors` layout slices cleanly across `TP = 1, 2, 4` and targets NVIDIA Ampere (`sm_86`), NVIDIA Blackwell (`sm_121` / DGX Spark GB10), and AMD RDNA 4 (`gfx1200`) from the same quantized weights.
-- **Standalone C-ABI Kernel Library:** `libs4x_gemm_v1p1_sm86.so` has zero framework dependencies and wraps cleanly into `vLLM`, `SGLang`, `1CatRT`, or custom C++/Rust runtimes.
+- **Standalone C-ABI Kernel Library:** `libs4x_gemm_v1p1_sm86.so` has zero framework dependencies and wraps cleanly into `vLLM`, `SGLang`, or custom C++/Rust runtimes.
 
 ---
 
@@ -87,16 +89,19 @@ Measured live with **`vLLM 0.35.0 ROCm`** + [`adapters/vllm/s4x_rpq_vllm/`](adap
 
 ## Hardware-Ceiling Kernel Tuning (`sm_86` RTX 3060 & `sm_121` GB10) + E2E `95B` on `4× RTX 3060`
 
-Both **`kernels/cuda_sm86/`** (338/338 kernels, `0 B` stack/spill, `342.22 GB/s` empirical GDDR6 ceiling) and **`kernels/cuda_sm121/`** (344/344 kernels, `0 B` stack/spill, `243.5 GB/s` empirical LPDDR5X ceiling on DGX Spark GB10) add `smallm_tc` (`M=5..32`), `RHT-64` fallback (`S4X_V1P1_ACT_B64`), Native BF16 Decode epilogue, fused Stage 1+2 MoE, and Tensor-Core `tc_mqa256` Split-KV DSA attention:
+Both **`kernels/cuda_sm86/`** (338/338 kernels, `0 B` stack/spill, `342.22 GB/s` empirical GDDR6 ceiling) and **`kernels/cuda_sm121/`** (344/344 kernels, `0 B` stack/spill, `243.5 GB/s` empirical LPDDR5X ceiling on DGX Spark GB10) add `smallm_tc` (`M=5..32`), `RHT-64` fallback (`S4X_V1P1_ACT_B64`), fused Stage 1+2 MoE, and Tensor-Core `tc_mqa256` Split-KV DSA attention (`Native BF16 Decode` epilogue is currently implemented in `kernels/cuda_sm86/` only).
 
-| Kernel Family (Cold-L2 Tuned vs Baseline) | `RTX 3060` (`sm_86`, 28 SMs) | `DGX Spark GB10` (`sm_121`, 48 SMs) |
+**DGX Spark GB10 (`sm_121`) Decode Headline (`12288×4096, M=1`):** On bandwidth-bound unified LPDDR5X (`243.5 GB/s` empirical ceiling), `S4X-RPQ` reaches up to **`94.6%` of empirical memory bandwidth** (`4096×12288 4.0 bpw`: `109.4 µs`, `230.4 GB/s`) and at `12288×4096` `3.0 bpw` runs in **`88.9 µs`** (`213.1 GB/s`, `87.5%` ceiling) — **`6.56x` faster than `cuBLAS BF16` (`583.4 µs`)** and **`2.44x` faster than `cuBLAS INT8` (`216.9 µs`)**.
+
+| Kernel Family (Cold-L2 Tuned vs Pre-Tuned S4X Baseline) | `RTX 3060` (`sm_86`, 28 SMs) | `DGX Spark GB10` (`sm_121`, 48 SMs) |
 |---|---|---|
-| **Linear `M=8..16` (`smallm_tc`)** | **`1.23x – 2.18x`** (`4096×12288 3.0b M=16`: `319.5 -> 149.5 µs`) | **`1.04x – 2.18x`** (`12288×4096 2.5b M=8`: `150.7 -> 89.95 µs`) |
-| **Fused MoE `512E top-10` (`M=1`)** | **`52.2–52.9 µs`** (`TP=4`), `139.3 µs` (`1GPU`) | **`0 B` spill**, `155/155` parity + CUDAGraph |
-| **S4X-KV `MQA_D256_16x1`** | **`1.51x – 3.14x`** (`B=4 16K`: `639.0 -> 203.8 µs`) | **`5.41x – 7.17x`** (`B=8 16K`: `1423.2 -> 198.6 µs`) |
-| **S4X-KV DSA Sparse (`D=256`)** | **`2.33x – 4.06x`** (`ModeB B=1`: `98.1 -> 27.65 µs`) | **`2.56x – 7.93x`** (`ModeB B=8`: `348.0 -> 43.87 µs`) |
+| **Decode `M=1` vs `cuBLAS BF16` / `INT8`** | `2.39x – 3.41x` vs FP16 (`15360×3840`) | **`6.56x` vs BF16 / `2.44x` vs INT8** (`12288×4096 3.0b`: **`88.9 µs`**, up to **`94.6%` BW**) |
+| **Linear `M=8..16` (`smallm_tc` vs baseline)** | **`1.16x – 2.26x`** (`4096×12288 3.0b M=16`: `319.5 -> 149.5 µs`) | **`0.98x – 1.89x`** (`12288×4096 2.5b M=8`: `150.7 -> 89.95 µs`) |
+| **Fused MoE `512E top-10` (`M=1`)** | **`52.2–52.9 µs`** (`TP=4`), `139.3 µs` (`1GPU`) | **`0 B` spill**, up to `95.6%` BW (`M=16`), `155/155` parity + CUDAGraph |
+| **S4X-KV `MQA_D256_16x1` (vs pre-tuned S4X-KV)** | **`1.51x – 3.14x`** (`B=4 16K`: `639.0 -> 203.8 µs`) | **`2.17x – 7.17x`** (`B=8 16K`: `1423.2 -> 198.6 µs`, `75.1%` BW) |
+| **S4X-KV DSA Sparse (`D=256`, vs pre-tuned S4X-KV)** | **`2.33x – 4.06x`** (`ModeB B=1`: `98.1 -> 27.65 µs`) | **`2.56x – 7.93x`** (`ModeB B=8`: `348.0 -> 43.87 µs`) |
 
-*(Raw Cold-L2 JSON: [`benchmarks/data/rtx3060_sm86_perf_tuning.json`](benchmarks/data/rtx3060_sm86_perf_tuning.json), [`benchmarks/data/gb10_sm121_perf_tuning.json`](benchmarks/data/gb10_sm121_perf_tuning.json).)*
+*(All `sm_121` KV speedups above compare tuned `tc_mqa256` against the pre-tuned S4X-KV baseline, not BF16 KV. Known `sm_121` issue: `4096×4096 4.0 bpw M=2048` regressed `679.7 -> 940.9 µs` (`0.72x`) due to Mode 6 vs Mode 4 auto-dispatch selection; raw Cold-L2 JSON: [`benchmarks/data/rtx3060_sm86_perf_tuning.json`](benchmarks/data/rtx3060_sm86_perf_tuning.json), [`benchmarks/data/gb10_sm121_perf_tuning.json`](benchmarks/data/gb10_sm121_perf_tuning.json).)*
 
 ### End-to-End `NemoChonk-95B-A7B` (`3.0 bpw` S4X-RPQ + S4X-KV4 + 3-Tier NVMe) on `4× RTX 3060` (`48 GiB`)
 
@@ -108,9 +113,9 @@ Measured live with **`vLLM 0.36`** + [`adapters/vllm/s4x_rpq_cuda/`](adapters/vl
 | **CUDA Graphs + `p2plib` (BF16 KV)** | `32K` (`101K` L1) | `96.18 tok/s` | `190.84 tok/s` | — |
 | **`S4X-KV4` `128K` (`MAX_NUM_SEQS=8`)** | `128K` (`420K` L1, `3.21x`) | `98.86 tok/s` | `197.57 tok/s` (`C=8`: `306.6`) | `11,787 MiB` |
 | **`S4X-KV4` `384K` + 3-Tier (Pre-Tuned)** | `384K` (`460K` L1 / `2.63M` 3-Tier) | `96.14 tok/s` | `161.10 tok/s` (`49.55`/user) | `11,765 MiB` |
-| **`S4X-KV4` `384K` + 3-Tier (Tuned `sm_86`)** | **`384K` (`462K` L1 / `2.64M` 3-Tier)** | **`97.51 tok/s`** | **`174.10 tok/s` (`55.12`/user, `+11.2%`)** | **`11,765 MiB`** |
+| **`S4X-KV4` `384K` + 3-Tier (`vLLM` Tuned `sm_86`)** | **`384K` (`462K` L1 / `2.64M` 3-Tier)** | **`97.51 tok/s`** | **`174.10 tok/s` (`55.12`/user, `+11.2%`)** | **`11,765 MiB`** |
 
-*(75%-depth Needle-in-a-Haystack `4K` / `16K` / `32K` **3/3 PASS** with warm 3-Tier prefix cache speedup **`12.3x` / `35.9x` / `64.3x`**, `O_DIRECT` NVMe active.)*
+*(vLLM `384K`: 75%-depth Needle `4K`/`16K`/`32K` **3/3 PASS**, cold prefill `1,914`/`2,258`/`2,043 tok/s`, warm prefix cache speedup **`12.3x`/`35.9x`/`64.3x`** (`192`/`222`/`274 ms` TTFT), `0` OOM, raw JSON [`benchmarks/data/e2e_nemochonk_95b_4x3060_vllm.json`](benchmarks/data/e2e_nemochonk_95b_4x3060_vllm.json).)*
 
 ---
 
@@ -122,9 +127,9 @@ Measured live with **`vLLM 0.36`** + [`adapters/vllm/s4x_rpq_cuda/`](adapters/vl
 
 ---
 
-## `S4X-KV v1` — 4.41 bpw KV Cache (Near-8-Bit Quality, `2.0x–3.6x` Faster Decode)
+## `S4X-KV v1` — 4.41 bpw KV Cache (`2.0x–3.6x` Kernel Decode Speedup vs BF16)
 
-`S4X-KV v1` (`spec/KV_FORMAT.md`) compresses completed `64`-token pages with **zero Viterbi, zero SFU, and zero FP8/FP4 hardware dependencies** (`4.3125 bpw` / `3.71x` core sealed-page ratio in microbench JSONs; `4.41 bpw` / `3.63x` effective @16K including `4` BF16 sink + `128` BF16 recent window tokens):
+`S4X-KV v1` (`spec/KV_FORMAT.md`) compresses completed `64`-token pages with **zero Viterbi, zero SFU, and zero FP8/FP4 hardware dependencies** (`4.3125 bpw` / `3.71x` core sealed-page ratio in microbench JSONs; `4.41 bpw` / `3.63x` effective @16K including `4` BF16 sink + `128` BF16 recent window tokens). On `Qwen3-1.7B`, `S4X-KV v1` beats `FP8_E4M3` at `3K` (`KL 0.00155` vs `0.00211`), while `FP8_E4M3` retains lower KL at `4K` (`0.00227` vs `0.00447`) and `16K` (`0.00249` vs `0.00618`) with matching perplexity (`2.9538` vs `2.9552`, `BF16: 2.9442`) and `6.3x–10.0x` lower KL than `NVFP4_b16` (`0.03874` at `16K`) at half the KV footprint of `FP8`:
 - **Keys (`4.50 bpw`):** Per-channel mean centering (`k_mu`) + `RHT-64` along the 64-token page + 4-bit `N(0,1)` Gaussian Lloyd-Max. Decode uses **`R64^T` linearity** (`1` FWHT-64 per 64-token page instead of `D` transforms).
 - **Values (`4.125 bpw`):** Per-token `RHT-128` (`RHT-64` for `D=64`) + 4-bit Gaussian Lloyd-Max, with optional `v_skip_unrot=1` to feed `S4X-RPQ` `o_proj` directly without runtime unrotation.
 - **Engine Support:** Verified **`vLLM V1`** `AttentionBackend` (`block_size=64`, `torch.compile` + `CUDAGraph` `0.0` diff) and **`TensorFold`** Zig CUDA Driver + `sm_86`/`sm_120` PTX bindings (`zig test` 2/2 pass).
@@ -169,7 +174,8 @@ s4x/
 │   │   ├── s4x_kv_tier_v1_sm86.cu      # Ampere sm_86 3-Tier O_DIRECT NVMe 1M KV manager
 │   │   ├── bench_all_sm86.cu           # Unified Cold-L2 benchmark suite (Linear/MoE/KV/DSA)
 │   │   ├── rtx3060_ceiling.cu          # Empirical GDDR6 & cuBLAS ceiling probe
-│   │   └── s4x_kv_bench_v1_sm86.cu     # KV verifier & RTX 3060 benchmark
+│   │   ├── s4x_kv_bench_v1_sm86.cu     # KV verifier & RTX 3060 benchmark
+│   │   └── test_s4x_{fused_moe,kv_dsa,kv_tier}_sm86.cu # Standalone CUDA unit & parity tests
 │   ├── cuda_sm121/
 │   │   ├── s4x_gemm_v1p1_sm121.{h,cu}  # Blackwell sm_121 (GB10) 0-spill Weight GEMV/GEMM
 │   │   ├── s4x_fused_moe_v1p1_sm121.{h,cu} # Blackwell sm_121 Fused 512E MoE

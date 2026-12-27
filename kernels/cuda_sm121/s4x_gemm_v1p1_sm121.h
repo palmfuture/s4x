@@ -15,6 +15,10 @@
 extern "C" {
 #endif
 
+/* NOTE: `_sm121_` entrypoints currently alias the `_sm86_` C-ABI symbols.
+ * Build and load one target backend `.so` per process (do not link both
+ * `libs4x_gemm_v1p1_sm86.so` and `libs4x_gemm_v1p1_sm121.so` into the same
+ * process simultaneously). Native BF16 decode epilogue is currently sm_86-only. */
 typedef s4x_v1p1_sm86_tables_t s4x_v1p1_sm121_tables_t;
 
 /* Native sm_121 aliases pointing to the sm_121-tuned C-ABI implementations */

@@ -68,3 +68,20 @@ Stored as 5 separate, naturally coalesced, 256 B-aligned pool tensors (`s4x_kv_v
 
 - **vLLM (`adapters/vllm/s4x_kv_vllm/`):** Custom `vllm.v1.attention.backend.AttentionBackend` (`block_size = 64`), `torch.ops.s4x_kv_v1.{seal_page64, paged_decode}` with dynamic `SymInt` Meta kernels for `torch.compile` and CUDA Graph safety. Prefill runs native FlashAttention/SDPA and seals completed 64-token pages via `seal_page64`; decode dispatches `paged_decode`.
 - **TensorFold (`adapters/tensorfold/`):** Exports both `extern "C"` C-ABI shared library (`libs4x_kv_v1_sm86.so`) and unmangled `extern "C" __global__` PTX/CUBIN entrypoints (`s4x_kv_v1_seal_page64_kernel`, `s4x_kv_v1_paged_decode_kernel`) with a Zig CUDA Driver FFI wrapper (`s4x_kv_v1_tf.zig`).
+
+---
+
+## 6. `S4X-KV4` (`D = 256` Sparse MQA Variant — Distinct From `S4X-KV v1`)
+
+`S4X-KV4` (implemented in `adapters/vllm/s4x_rpq_cuda/s4x_vllm_cuda/s4x_kv_sparse_mqa.py`) is a **per-token, self-contained 4-bit row variant** designed specifically for `D = 256, H_kv = 1` Dynamic Sparse Attention / SparseMQA architectures (such as Mistral 5 / NemoChonk) in `vLLM` where sparse top-k attention gathers arbitrary non-contiguous tokens rather than full 64-token pages:
+
+| Property | `S4X-KV v1` (`s4x_kv_v1_*`) | `S4X-KV4` (`s4x_kv_sparse_mqa.py`) |
+|---|---|---|
+| **Target Architecture** | Standard GQA / MHA (`K` and `V` separate) | SparseMQA (`D = 256, H_kv = 1`, `K` and `V` packed per token) |
+| **Compression Granularity** | Completed `64`-token pages (`PAGE_TOKENS = 64`) | Immediate **per-token** row write (no unsealed tail buffer) |
+| **Transform** | `K`: `k_mu` + `RHT-64` along time; `V`: `RHT-128`/`64` along dim | Two independent `RHT-128` halves (`[0..127]`, `[128..255]`) on both `K` and `V` |
+| **Codebook / LUT** | 16-level `N(0,1)` Lloyd-Max (`LM4_CENTROIDS`) | 16-level `N(0,1)` Lloyd-Max (`_LLOYD_MAX_16`) |
+| **Scale Storage** | `k_mu` + `k_rms` (per-channel) + `v_rms` (per-token) | `4 × FP16` RMS scales for `K` + `4 × FP16` RMS scales for `V` (`16 B`, group=64) |
+| **Bytes / Token / Head** | `276 B` (`K+V` @ `D=256`, `4.3125 bpw` core) | `272 B` (`128 B` K + `128 B` V + `16 B` scales, `4.25 bpw`, `3.76x` vs BF16) |
+
+Because `S4X-KV4` rotates each token along the head dimension (`RHT-128`), queries are rotated once (`dot(RHT(q), RHT(k)) == dot(q, k)`), outputs are accumulated in the rotated basis and unrotated once, and arbitrary sparse token subsets (`topk = 2048`) support bit-exact Prefix Caching, Chunked Prefill, CUDA Graphs, and 3-Tier Offload.

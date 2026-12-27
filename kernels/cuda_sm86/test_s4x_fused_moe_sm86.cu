@@ -308,9 +308,8 @@ static void cpu_fused_moe_reference(
                         cpu_fwht128(tmp);
                         for (int i = 0; i < 128; ++i) {
                             float x = tmp[i] * (float)sign_v128_w1[i];
-                            float r = x > 0.0f ? x : 0.0f;
-                            float r2 = r * r;
-                            h1_act[b * 128 + i] = (clamp_scale > 0.0f) ? (clamp_scale * tanhf(r2 / clamp_scale)) : r2;
+                            float c = (x > 0.0f) ? ((clamp_scale > 0.0f) ? (clamp_scale * tanhf(x / clamp_scale)) : x) : 0.0f;
+                            h1_act[b * 128 + i] = c * c;
                         }
                     }
                 } else {

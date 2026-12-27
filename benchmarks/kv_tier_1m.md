@@ -1,6 +1,6 @@
 # S4X Fused MoE, Sparse DSA KV & 3-Tier `1M`-Token Offload Benchmarks (`sm_86` & `gfx1200`)
 
-All kernels below are **Pure C11 ABI** (zero PyTorch/Python/framework dependencies, ready for `1CatRT`, `vLLM`, `TensorFold`, or custom C/Rust runtimes), compiled with **`0` warnings** and **`0 B` stack/register/scratch spill**, and verified **`0-bit mismatch`** across CUDA Graph replay and 3-tier NVMe round-trips. Raw machine-readable metrics: [`data/kv_tier_1m_sm86_gfx1200.json`](data/kv_tier_1m_sm86_gfx1200.json).
+All kernels below are **Pure C11 ABI** (zero PyTorch/Python/framework dependencies, ready for `vLLM`, `TensorFold`, or custom C/Rust runtimes), compiled with **`0` warnings** and **`0 B` stack/register/scratch spill**, and verified **`0-bit mismatch`** across CUDA Graph replay and 3-tier NVMe round-trips. Raw machine-readable metrics: [`data/kv_tier_1m_sm86_gfx1200.json`](data/kv_tier_1m_sm86_gfx1200.json).
 
 ---
 
@@ -26,12 +26,14 @@ All kernels below are **Pure C11 ABI** (zero PyTorch/Python/framework dependenci
 - **Footprint (`D=256, H_kv=1`):** **`276 B/tok/layer`** (`3.71x` smaller than `BF16` `1,024 B`, `1.87x` smaller than `INT8` `516 B`).
 - **Verification:** **`48 / 48 PASS`** (`32K`/`128K`/`256K` bit-exact mask builder, token-sparse `topk=2048`, page-sparse `32p`, sink+window tail, `D=256/128/64`, `27/27` kernels **`0 B` stack/spill**, `cos = 1.0000000`, CUDA Graph **`bit_diffs = 0`**).
 
-| Workload (`RTX 3060 sm_86`, `D=256, H_kv=1, H_q=4, BF16`) | Batch | `S4X-KV v1` | `BF16 KV` | `INT8 KV` | Speedup vs `BF16` / `INT8` |
+| Workload (`RTX 3060 sm_86`, `D=256, H_kv=1, H_q=4, BF16`) | Batch | `S4X-KV v1` (Initial -> Tuned `tc_mqa256`) | `BF16 KV` | `INT8 KV` | Tuned Speedup vs `BF16` / `INT8` |
 |---|---:|---:|---:|---:|---|
 | **Dense `32K` (`512p`)** | `B = 8` | **`1,031.4 µs`** | `2,537.9 µs` | `3,141.6 µs` | **`2.46x`** / **`3.05x`** |
 | **Dense `128K` (`2048p`)** | `B = 4` | **`1,891.0 µs`** | `5,892.6 µs` | `4,740.2 µs` | **`3.12x`** / **`2.51x`** |
-| **Page-Sparse `32p` (`2,048` tok)** | `B = 1` | **`94.8 µs`** | `57.8 µs` | `57.2 µs` | `0.61x` / `0.60x` *(3.71x less VRAM)* |
-| **Page-Sparse `32p` (`2,048` tok)** | `B = 8` | **`263.4 µs`** | `232.6 µs` | `260.3 µs` | **`0.88x`** / **`0.99x`** |
+| **Page-Sparse `32p` (`2,048` tok, ModeB)** | `B = 1` | `94.8–98.1 µs` -> **`27.65 µs`** (`3.55x`) | `57.8 µs` | `57.2 µs` | **`2.09x`** / **`2.07x`** *(3.71x less VRAM)* |
+| **Page-Sparse `32p` (`2,048` tok, ModeB)** | `B = 8` | `263.4–315.8 µs` -> **`77.82 µs`** (`4.06x`) | `232.6 µs` | `260.3 µs` | **`2.99x`** / **`3.34x`** *(3.71x less VRAM)* |
+
+*(Tuned Split-KV `tc_mqa256` ModeB raw Cold-L2 JSON: [`data/rtx3060_sm86_perf_tuning.json`](data/rtx3060_sm86_perf_tuning.json); on DGX Spark GB10 `sm_121`, tuned ModeB `B=8` reaches **`43.87 µs`** (`7.93x` vs baseline) in [`data/gb10_sm121_perf_tuning.json`](data/gb10_sm121_perf_tuning.json).)*
 
 ---
 

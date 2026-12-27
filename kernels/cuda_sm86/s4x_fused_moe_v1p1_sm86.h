@@ -33,7 +33,7 @@ extern "C" {
 #define S4X_MOE_V1P1_MAX_EXPERTS 1024
 
 typedef enum {
-    S4X_MOE_ACT_CLAMPED_RELU2 = 0, /* scale * tanhf(relu(x)^2 / scale), K2 = N1 */
+    S4X_MOE_ACT_CLAMPED_RELU2 = 0, /* relu(scale * tanhf(x / scale))^2, K2 = N1 */
     S4X_MOE_ACT_SWIGLU        = 1  /* silu(gate) * up, where N1 = 2 * K2        */
 } s4x_moe_act_t;
 

@@ -1271,9 +1271,9 @@ s4x_moe_prefill_tc_kernel(
 // ============================================================================
 
 __device__ __forceinline__ float apply_clamped_relu2(float x, float scale) {
-    float r = fmaxf(x, 0.0f);
-    float r2 = r * r;
-    return (scale > 0.0f) ? (scale * tanhf(r2 / scale)) : r2;
+    if (x <= 0.0f) return 0.0f;
+    float c = (scale > 0.0f) ? (scale * tanhf(x / scale)) : x;
+    return c * c;
 }
 
 __device__ __forceinline__ float apply_silu_mul(float gate, float up) {

@@ -26,6 +26,20 @@ from .s4x_exporter import (
     write_manifest,
     write_sharded_aligned_safetensors,
 )
+from .auto_alloc import (
+    DEFAULT_GAUSS_SQNR_DB,
+    NORMATIVE_RATES,
+    TensorAllocationItem,
+    build_simple_allocation,
+    classify_tensor_role,
+    evaluate_auto_vs_simple_gate,
+    load_allocation_plan,
+    noise_sigma_for_sqnr_db,
+    parse_target_size,
+    save_allocation_plan,
+    solve_knapsack_allocation,
+    tensor_quant_bytes,
+)
 
 __all__ = [
     "PROFILES",
@@ -48,4 +62,16 @@ __all__ = [
     "write_aligned_safetensors",
     "write_manifest",
     "write_sharded_aligned_safetensors",
+    "DEFAULT_GAUSS_SQNR_DB",
+    "NORMATIVE_RATES",
+    "TensorAllocationItem",
+    "build_simple_allocation",
+    "classify_tensor_role",
+    "evaluate_auto_vs_simple_gate",
+    "load_allocation_plan",
+    "noise_sigma_for_sqnr_db",
+    "parse_target_size",
+    "save_allocation_plan",
+    "solve_knapsack_allocation",
+    "tensor_quant_bytes",
 ]

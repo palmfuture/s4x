@@ -551,6 +551,159 @@ def test_7_auto_alloc_and_target_size() -> None:
     )
 
 
+def _ddfse_helpers():
+    def chol_lower(A):
+        n = len(A)
+        L = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(i + 1):
+                s = sum(L[i][k] * L[j][k] for k in range(j))
+                if i == j:
+                    v = A[i][i] - s
+                    if v <= 0.0:
+                        raise ValueError(f"matrix is not positive definite at {i}: {v}")
+                    L[i][j] = math.sqrt(v)
+                else:
+                    L[i][j] = (A[i][j] - s) / L[j][j]
+        return L
+
+    def inv_spd(A):
+        n = len(A)
+        L = chol_lower(A)
+        inv = [[0.0] * n for _ in range(n)]
+        for col in range(n):
+            z = [0.0] * n
+            for i in range(n):
+                s = 1.0 if i == col else 0.0
+                for k in range(i):
+                    s -= L[i][k] * z[k]
+                z[i] = s / L[i][i]
+            x = [0.0] * n
+            for i in range(n - 1, -1, -1):
+                s = z[i]
+                for k in range(i + 1, n):
+                    s -= L[k][i] * x[k]
+                x[i] = s / L[i][i]
+            for i in range(n):
+                inv[i][col] = x[i]
+        return inv
+
+    def upper_from_H(H):
+        G = inv_spd(H)
+        L = chol_lower(G)
+        n = len(H)
+        return [[L[j][i] for j in range(n)] for i in range(n)]
+
+    def mm_row_lower(E, L):
+        N = len(E)
+        K = len(E[0])
+        out = [[0.0] * K for _ in range(N)]
+        for r in range(N):
+            er = E[r]
+            orow = out[r]
+            for c in range(K):
+                s = 0.0
+                for k in range(c, K):
+                    s += er[k] * L[k][c]
+                orow[c] = s
+        return out
+
+    def frob(A):
+        return math.sqrt(sum(v * v for row in A for v in row))
+
+    return chol_lower, upper_from_H, mm_row_lower, frob
+
+
+def test_8_ddfse_taps0_bit_identical() -> None:
+    print("[Test 8] DDFSE ddfse_taps=0 bit-identical gate vs baseline golden (C99 CPU)")
+    fixture_path = QUANTIZER_DIR / "ddfse_golden_baseline.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    mat = fixture["matrix"]
+    N, K = int(mat["N"]), int(mat["K"])
+    rng = random.Random(int(mat["seed"]))
+    w = [[rng.gauss(0.0, 1.0) for _ in range(K)] for _ in range(N)]
+    # A dummy valid upper-triangular feedback matrix: taps=0 must ignore it completely.
+    dummy_fb = [[2.0 if i == j else (0.01 if i < j else 0.0) for j in range(K)] for i in range(K)]
+    checked = 0
+    for pname in ("rpq_2p5", "rpq_3p0", "rpq_3p5", "rpq_4p0"):
+        for ns in (1, 2):
+            key = f"{pname}:ns{ns}"
+            res = quantize_linear_weight(
+                w, profile=pname, n_starts=ns, apply_rht=False, calibrate=False,
+                ddfse_taps=0, hinv_u=dummy_fb,
+            )
+            q_data = res["q_data"]
+            q_bytes = bytes(q_data) if isinstance(q_data, (bytes, bytearray)) else bytes(q_data)
+            qs_bytes = bytes((int(v) & 0xFF) for row in res["q_s8"] for v in row)
+            qr_bytes = b"".join(struct.pack("<f", float(v)) for row in res["q_rot"] for v in row)
+            exp = fixture["cases"][key]
+            got = (
+                hashlib.sha256(q_bytes).hexdigest(),
+                hashlib.sha256(qs_bytes).hexdigest(),
+                hashlib.sha256(qr_bytes).hexdigest(),
+            )
+            want = (exp["q_data_sha256"], exp["q_s8_sha256"], exp["q_rot_sha256"])
+            assert got == want, f"{key}: ddfse_taps=0 is not bit-identical: {got} vs {want}"
+            checked += 1
+    print(f"  PASS {checked}/8 profile x n_starts cases bit-identical q_data/q_s8/q_rot (dummy feedback ignored)")
+
+
+def test_9_ddfse_synthetic_hessian_monotonic() -> None:
+    print("[Test 9] DDFSE synthetic correlated Hessian: rel_H_err monotonic taps 0->16->32->60")
+    chol_lower, upper_from_H, mm_row_lower, frob = _ddfse_helpers()
+    N, K, rank = 16, 64, 8
+    rng_h = random.Random(99 + rank)
+    R = [[0.5 * rng_h.gauss(0.0, 1.0) for _ in range(K)] for _ in range(rank)]
+    H = [
+        [
+            sum(R[r][i] * R[r][j] for r in range(rank)) + (0.2 if i == j else 0.0)
+            for j in range(K)
+        ]
+        for i in range(K)
+    ]
+    L = chol_lower(H)          # H = L L^T, rel_H_err = || E L ||_F / || W L ||_F
+    U = upper_from_H(H)        # H^{-1} = U^T U, upper-triangular LDLQ factor
+    rng = random.Random(77)
+    W = [[rng.gauss(0.0, 1.0) for _ in range(K)] for _ in range(N)]
+    w_norm = frob(mm_row_lower(W, L))
+    all_rels = {}
+    for pname in ("rpq_2p5", "rpq_3p0", "rpq_3p5", "rpq_4p0"):
+        rels = []
+        for taps in (0, 16, 32, 60):
+            res = quantize_linear_weight(
+                W, profile=pname, n_starts=1, apply_rht=False, calibrate=False,
+                hinv_u=U, ddfse_taps=taps,
+            )
+            E = [[W[r][c] - float(res["q_rot"][r][c]) for c in range(K)] for r in range(N)]
+            rel = frob(mm_row_lower(E, L)) / w_norm
+            assert math.isfinite(rel) and rel > 0.0, f"{pname} taps={taps}: bad rel_H_err {rel}"
+            # Wire format unchanged: q_data decodes to q_s8 with 0-bit mismatch.
+            ref_prof = ref_dec.PROFILES_V1P1[pname]
+            ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+            q_bytes = bytes(res["q_data"])
+            sb = ref_prof.strip_bytes
+            assert len(q_bytes) == (N // STRIP_ROWS) * (K // STRIP_COLS) * sb
+            decoded = []
+            for off in range(0, len(q_bytes), sb):
+                decoded.extend(ref_dec.decode_strip_v1p1_s8(q_bytes[off : off + sb], ref_prof, ref_tbl))
+            flat_qs8 = [int(v) for row in res["q_s8"] for v in row]
+            assert len(decoded) == len(flat_qs8)
+            mismatch = sum(1 for a, b in zip(decoded, flat_qs8) if int(a) != int(b))
+            assert mismatch == 0, f"{pname} taps={taps}: decoder mismatch {mismatch}"
+            rels.append(rel)
+        assert rels[1] < rels[0] and rels[2] < rels[1] and rels[3] < rels[2], (
+            f"{pname}: rel_H_err not strictly monotonic across taps 0->16->32->60: "
+            f"{[round(v, 6) for v in rels]}"
+        )
+        all_rels[pname] = rels
+    for pname, rels in all_rels.items():
+        print(
+            f"  PASS {pname} rel_H_err taps 0/16/32/60 = "
+            + " / ".join(f"{v:.6f}" for v in rels)
+            + f" (strict monotonic, ratio {rels[-1]/rels[0]:.3f}, 0-bit decode mismatch all taps)"
+        )
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -560,7 +713,9 @@ def main() -> int:
     test_5_aligned_safetensors_writer()
     test_6_cli_end_to_end()
     test_7_auto_alloc_and_target_size()
-    print("=== ALL 7 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_8_ddfse_taps0_bit_identical()
+    test_9_ddfse_synthetic_hessian_monotonic()
+    print("=== ALL 9 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

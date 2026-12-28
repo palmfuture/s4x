@@ -735,6 +735,362 @@ int s4x_v1p1_cpu_encode_strips(
     free(buf_a); free(buf_b); free(bp); free(best_packed); free(best_out); free(best_qs8);
     return 0;
 }
+
+static inline void s4x_ddfse_adjust4(
+    const float *w_row,
+    const float *U,
+    const float *hist,
+    int col0,
+    int taps,
+    float *w_adj
+) {
+    w_adj[0] = w_row[col0 + 0];
+    w_adj[1] = w_row[col0 + 1];
+    w_adj[2] = w_row[col0 + 2];
+    w_adj[3] = w_row[col0 + 3];
+    if (col0 <= 0 || taps <= 0) return;
+    int start = col0 - taps;
+    if (start < 0) start = 0;
+    for (int c = start; c < col0; ++c) {
+        float h = hist[c];
+        if (h == 0.0f) continue;
+        const float *ur = U + (size_t)c * 64 + col0;
+        w_adj[0] -= h * ur[0];
+        w_adj[1] -= h * ur[1];
+        w_adj[2] -= h * ur[2];
+        w_adj[3] -= h * ur[3];
+    }
+}
+
+static inline void s4x_ddfse_solve_err4(
+    const float *U,
+    int col0,
+    float e0,
+    float e1,
+    float e2,
+    float e3,
+    float *out
+) {
+    float e[4] = {e0, e1, e2, e3};
+    float x[4];
+    for (int i = 0; i < 4; ++i) {
+        float s = e[i];
+        for (int j = 0; j < i; ++j) {
+            s -= U[(size_t)(col0 + j) * 64 + (col0 + i)] * x[j];
+        }
+        x[i] = s / U[(size_t)(col0 + i) * 64 + (col0 + i)];
+    }
+    out[0] = x[0]; out[1] = x[1]; out[2] = x[2]; out[3] = x[3];
+}
+
+static inline void s4x_ddfse_copy_hist(
+    const float *src,
+    float *dst,
+    int col0,
+    int taps
+) {
+    int start = col0 + 4 - taps;
+    if (start < 0) start = 0;
+    for (int c = start; c < col0; ++c) dst[c] = src[c];
+}
+
+int s4x_v1p1_cpu_encode_strips_ddfse(
+    const float *strips_in,
+    const float *imp_in,
+    const int8_t *tbl_s8,
+    const float *tbl_scaled,
+    int num_strips,
+    int k_c,
+    int f_bits,
+    int n_bins,
+    int n_starts,
+    const float *intra_feedback,
+    int ddfse_taps,
+    float *strips_out,
+    int8_t *q_s8_out,
+    uint8_t *packed_out
+) {
+    if (!intra_feedback || ddfse_taps <= 0 || ddfse_taps > 64) return -1;
+    if ((k_c != 2 && k_c != 4) || (f_bits != 2 && f_bits != 3) || (n_bins != 256 && n_bins != 1024)) {
+        return -1;
+    }
+    const int B = 1 << k_c;
+    const int M = S4X_S >> k_c;
+    const int shift_hi = S4X_L_BITS - k_c;
+    const int f_shift = (n_bins == 256) ? (8 - f_bits) : (10 - f_bits);
+    const uint32_t u_mask = (1u << f_shift) - 1u;
+    const int t_bytes = (S4X_N_STEPS * k_c) / 8;
+    const int f_bytes = (S4X_STRIP_W * f_bits) / 8;
+    const int strip_bytes = t_bytes + f_bytes;
+    int ns = n_starts;
+    if (ns < 1) ns = 1;
+    if (ns > 4) ns = 4;
+
+    float *buf_a = (float *)malloc((size_t)S4X_S * sizeof(float));
+    float *buf_b = (float *)malloc((size_t)S4X_S * sizeof(float));
+    uint8_t *bp = (uint8_t *)malloc((size_t)S4X_N_STEPS * (size_t)M);
+    uint8_t *best_packed = (uint8_t *)malloc((size_t)strip_bytes);
+    float *best_out = (float *)malloc((size_t)S4X_STRIP_W * sizeof(float));
+    int8_t *best_qs8 = (int8_t *)malloc((size_t)S4X_STRIP_W);
+    float *hist_a = (float *)malloc((size_t)M * 64u * sizeof(float));
+    float *hist_b = (float *)malloc((size_t)M * 64u * sizeof(float));
+    int *state_path = (int *)malloc((size_t)S4X_N_STEPS * sizeof(int));
+    if (!buf_a || !buf_b || !bp || !best_packed || !best_out || !best_qs8 ||
+        !hist_a || !hist_b || !state_path) {
+        free(buf_a); free(buf_b); free(bp); free(best_packed); free(best_out); free(best_qs8);
+        free(hist_a); free(hist_b); free(state_path);
+        return -2;
+    }
+    const int m_mask = M - 1;
+
+    for (int si = 0; si < num_strips; ++si) {
+        const float *w_buf = strips_in + (size_t)si * S4X_STRIP_W;
+        const float *im_buf = imp_in ? (imp_in + (size_t)si * S4X_STRIP_W) : NULL;
+
+        float *cost_cur = buf_a;
+        float *cost_nxt = buf_b;
+        float *hist_cur = hist_a;
+        float *hist_nxt = hist_b;
+
+        /* ---------- warmup over last WARM_STEPS ---------- */
+        for (int s = 0; s < S4X_S; ++s) cost_cur[s] = 0.0f;
+        memset(hist_a, 0, (size_t)M * 64u * sizeof(float));
+        for (int t = S4X_N_STEPS - S4X_WARM_STEPS; t < S4X_N_STEPS; ++t) {
+            int s_in = t & 15;
+            int col0 = 4 * s_in;
+            const float *w_row = w_buf + (size_t)t * 4 - col0;
+            float i0 = im_buf ? im_buf[4*t+0] : 1.0f;
+            float i1 = im_buf ? im_buf[4*t+1] : 1.0f;
+            float i2 = im_buf ? im_buf[4*t+2] : 1.0f;
+            float i3 = im_buf ? im_buf[4*t+3] : 1.0f;
+
+            for (int m = 0; m < M; ++m) {
+                int p_base = m << k_c;
+                float best_p = cost_cur[p_base];
+                for (int k = 1; k < B; ++k) {
+                    float c = cost_cur[p_base | k];
+                    if (c < best_p) best_p = c;
+                }
+                float w_adj[4];
+                s4x_ddfse_adjust4(w_row, intra_feedback, hist_cur + (size_t)m * 64u, col0, ddfse_taps, w_adj);
+                for (int c = 0; c < B; ++c) {
+                    int s_new = m | (c << shift_hi);
+                    uint32_t h = s4x_mix32_h1((uint32_t)s_new, (uint32_t)t);
+                    uint32_t u0, u1, u2, u3, df, db;
+                    extract_u4(h, f_bits, n_bins, &u0, &u1, &u2, &u3);
+                    float err = i0 * best_fine(w_adj[0], u0, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                              + i1 * best_fine(w_adj[1], u1, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                              + i2 * best_fine(w_adj[2], u2, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                              + i3 * best_fine(w_adj[3], u3, tbl_scaled, f_bits, f_shift, u_mask, &df, &db);
+                    cost_nxt[s_new] = best_p + err;
+                }
+            }
+            if (s_in != 15) {
+                for (int mp = 0; mp < M; ++mp) {
+                    int p_base = mp << k_c;
+                    float best_c = cost_nxt[p_base];
+                    int best_k = 0;
+                    for (int k = 1; k < B; ++k) {
+                        float c = cost_nxt[p_base | k];
+                        if (c < best_c) { best_c = c; best_k = k; }
+                    }
+                    int p_state = p_base | best_k;
+                    int old_m = p_state & m_mask;
+                    float w_adj[4];
+                    s4x_ddfse_adjust4(w_row, intra_feedback, hist_cur + (size_t)old_m * 64u, col0, ddfse_taps, w_adj);
+                    uint32_t h = s4x_mix32_h1((uint32_t)p_state, (uint32_t)t);
+                    uint32_t u0, u1, u2, u3, df, db;
+                    extract_u4(h, f_bits, n_bins, &u0, &u1, &u2, &u3);
+                    float q0, q1, q2, q3;
+                    (void)best_fine(w_adj[0], u0, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q0 = tbl_scaled[db];
+                    (void)best_fine(w_adj[1], u1, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q1 = tbl_scaled[db];
+                    (void)best_fine(w_adj[2], u2, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q2 = tbl_scaled[db];
+                    (void)best_fine(w_adj[3], u3, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q3 = tbl_scaled[db];
+                    float err4[4];
+                    s4x_ddfse_solve_err4(
+                        intra_feedback, col0,
+                        w_adj[0] - q0, w_adj[1] - q1, w_adj[2] - q2, w_adj[3] - q3, err4
+                    );
+                    const float *src = hist_cur + (size_t)old_m * 64u;
+                    float *dst = hist_nxt + (size_t)mp * 64u;
+                    s4x_ddfse_copy_hist(src, dst, col0, ddfse_taps);
+                    dst[col0 + 0] = err4[0]; dst[col0 + 1] = err4[1];
+                    dst[col0 + 2] = err4[2]; dst[col0 + 3] = err4[3];
+                }
+                float *tmp_h = hist_cur; hist_cur = hist_nxt; hist_nxt = tmp_h;
+            }
+            float *tmp_c = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp_c;
+        }
+
+        int seed_states[4] = {0, 0, 0, 0};
+        for (int k = 0; k < ns; ++k) {
+            float bv = 1e30f;
+            int bi = 0;
+            for (int s = 0; s < S4X_S; ++s) {
+                int skip = 0;
+                for (int e = 0; e < k; ++e) {
+                    if (s == seed_states[e]) { skip = 1; break; }
+                }
+                if (!skip && cost_cur[s] < bv) {
+                    bv = cost_cur[s];
+                    bi = s;
+                }
+            }
+            seed_states[k] = bi;
+        }
+
+        float best_strip_cost = 1e30f;
+        for (int st = 0; st < ns; ++st) {
+            int s_seed = seed_states[st];
+            cost_cur = buf_a;
+            cost_nxt = buf_b;
+            for (int s = 0; s < S4X_S; ++s) cost_cur[s] = (s == s_seed) ? 0.0f : 1e20f;
+            memset(hist_a, 0, (size_t)M * 64u * sizeof(float));
+            hist_cur = hist_a;
+            hist_nxt = hist_b;
+
+            for (int t = 0; t < S4X_N_STEPS; ++t) {
+                int s_in = t & 15;
+                int col0 = 4 * s_in;
+                const float *w_row = w_buf + (size_t)t * 4 - col0;
+                uint8_t *bp_row = bp + (size_t)t * (size_t)M;
+                float i0 = im_buf ? im_buf[4*t+0] : 1.0f;
+                float i1 = im_buf ? im_buf[4*t+1] : 1.0f;
+                float i2 = im_buf ? im_buf[4*t+2] : 1.0f;
+                float i3 = im_buf ? im_buf[4*t+3] : 1.0f;
+
+                for (int m = 0; m < M; ++m) {
+                    int p_base = m << k_c;
+                    float best_p = cost_cur[p_base];
+                    uint8_t win_k = 0;
+                    for (int k = 1; k < B; ++k) {
+                        float c = cost_cur[p_base | k];
+                        if (c < best_p) { best_p = c; win_k = (uint8_t)k; }
+                    }
+                    bp_row[m] = win_k;
+                    float w_adj[4];
+                    s4x_ddfse_adjust4(w_row, intra_feedback, hist_cur + (size_t)m * 64u, col0, ddfse_taps, w_adj);
+                    for (int c = 0; c < B; ++c) {
+                        int s_new = m | (c << shift_hi);
+                        uint32_t h = s4x_mix32_h1((uint32_t)s_new, (uint32_t)t);
+                        uint32_t u0, u1, u2, u3, df, db;
+                        extract_u4(h, f_bits, n_bins, &u0, &u1, &u2, &u3);
+                        float err = i0 * best_fine(w_adj[0], u0, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                                  + i1 * best_fine(w_adj[1], u1, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                                  + i2 * best_fine(w_adj[2], u2, tbl_scaled, f_bits, f_shift, u_mask, &df, &db)
+                                  + i3 * best_fine(w_adj[3], u3, tbl_scaled, f_bits, f_shift, u_mask, &df, &db);
+                        cost_nxt[s_new] = best_p + err;
+                    }
+                }
+                if (s_in != 15) {
+                    for (int mp = 0; mp < M; ++mp) {
+                        int p_base = mp << k_c;
+                        float best_c = cost_nxt[p_base];
+                        int best_k = 0;
+                        for (int k = 1; k < B; ++k) {
+                            float c = cost_nxt[p_base | k];
+                            if (c < best_c) { best_c = c; best_k = k; }
+                        }
+                        int p_state = p_base | best_k;
+                        int old_m = p_state & m_mask;
+                        float w_adj[4];
+                        s4x_ddfse_adjust4(w_row, intra_feedback, hist_cur + (size_t)old_m * 64u, col0, ddfse_taps, w_adj);
+                        uint32_t h = s4x_mix32_h1((uint32_t)p_state, (uint32_t)t);
+                        uint32_t u0, u1, u2, u3, df, db;
+                        extract_u4(h, f_bits, n_bins, &u0, &u1, &u2, &u3);
+                        float q0, q1, q2, q3;
+                        (void)best_fine(w_adj[0], u0, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q0 = tbl_scaled[db];
+                        (void)best_fine(w_adj[1], u1, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q1 = tbl_scaled[db];
+                        (void)best_fine(w_adj[2], u2, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q2 = tbl_scaled[db];
+                        (void)best_fine(w_adj[3], u3, tbl_scaled, f_bits, f_shift, u_mask, &df, &db); q3 = tbl_scaled[db];
+                        float err4[4];
+                        s4x_ddfse_solve_err4(
+                            intra_feedback, col0,
+                            w_adj[0] - q0, w_adj[1] - q1, w_adj[2] - q2, w_adj[3] - q3, err4
+                        );
+                        const float *src = hist_cur + (size_t)old_m * 64u;
+                        float *dst = hist_nxt + (size_t)mp * 64u;
+                        s4x_ddfse_copy_hist(src, dst, col0, ddfse_taps);
+                        dst[col0 + 0] = err4[0]; dst[col0 + 1] = err4[1];
+                        dst[col0 + 2] = err4[2]; dst[col0 + 3] = err4[3];
+                    }
+                    float *tmp_h = hist_cur; hist_cur = hist_nxt; hist_nxt = tmp_h;
+                }
+                float *tmp_c = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp_c;
+            }
+
+            float cyc = cost_cur[s_seed];
+            if (cyc < best_strip_cost) {
+                best_strip_cost = cyc;
+                memset(best_packed, 0, (size_t)strip_bytes);
+                uint32_t *t_words = (uint32_t *)best_packed;
+                uint32_t *f_words = (uint32_t *)(best_packed + t_bytes);
+
+                int cur_s = s_seed;
+                for (int t = S4X_N_STEPS - 1; t >= 0; --t) {
+                    state_path[t] = cur_s;
+                    int m = cur_s & m_mask;
+                    uint8_t win_k = bp[(size_t)t * (size_t)M + (size_t)m];
+                    cur_s = (m << k_c) | (int)win_k;
+                }
+
+                float path_hist[64];
+                memset(path_hist, 0, sizeof(path_hist));
+                for (int t = 0; t < S4X_N_STEPS; ++t) {
+                    int s_in = t & 15;
+                    int col0 = 4 * s_in;
+                    const float *w_row = w_buf + (size_t)t * 4 - col0;
+                    if (s_in == 0) memset(path_hist, 0, sizeof(path_hist));
+                    int cur_state = state_path[t];
+                    float w_adj[4];
+                    s4x_ddfse_adjust4(w_row, intra_feedback, path_hist, col0, ddfse_taps, w_adj);
+                    uint32_t h = s4x_mix32_h1((uint32_t)cur_state, (uint32_t)t);
+                    uint32_t u[4];
+                    extract_u4(h, f_bits, n_bins, &u[0], &u[1], &u[2], &u[3]);
+                    uint32_t fs[4];
+                    float qvals[4];
+                    for (int j = 0; j < 4; ++j) {
+                        uint32_t fj = 0, bj = 0;
+                        (void)best_fine(w_adj[j], u[j], tbl_scaled, f_bits, f_shift, u_mask, &fj, &bj);
+                        fs[j] = fj;
+                        qvals[j] = tbl_scaled[bj];
+                        best_out[4*t + j] = qvals[j];
+                        best_qs8[4*t + j] = tbl_s8[bj];
+                    }
+                    float err4[4];
+                    s4x_ddfse_solve_err4(
+                        intra_feedback, col0,
+                        w_adj[0] - qvals[0], w_adj[1] - qvals[1],
+                        w_adj[2] - qvals[2], w_adj[3] - qvals[3], err4
+                    );
+                    path_hist[col0 + 0] = err4[0]; path_hist[col0 + 1] = err4[1];
+                    path_hist[col0 + 2] = err4[2]; path_hist[col0 + 3] = err4[3];
+
+                    uint32_t c_bits = (uint32_t)(cur_state >> shift_hi) & ((1u << k_c) - 1u);
+                    uint32_t tb = (uint32_t)t * (uint32_t)k_c;
+                    t_words[tb >> 5] |= (c_bits << (tb & 31u));
+                    for (int j = 0; j < 4; ++j) {
+                        uint32_t fb = (uint32_t)(4 * t + j) * (uint32_t)f_bits;
+                        uint32_t wi = fb >> 5;
+                        uint32_t bo = fb & 31u;
+                        f_words[wi] |= (fs[j] << bo);
+                        if (bo + (uint32_t)f_bits > 32u) {
+                            f_words[wi + 1u] |= (fs[j] >> (32u - bo));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (strips_out) memcpy(strips_out + (size_t)si * S4X_STRIP_W, best_out, S4X_STRIP_W * sizeof(float));
+        if (q_s8_out)   memcpy(q_s8_out + (size_t)si * S4X_STRIP_W, best_qs8, S4X_STRIP_W);
+        if (packed_out) memcpy(packed_out + (size_t)si * (size_t)strip_bytes, best_packed, (size_t)strip_bytes);
+    }
+
+    free(buf_a); free(buf_b); free(bp); free(best_packed); free(best_out); free(best_qs8);
+    free(hist_a); free(hist_b); free(state_path);
+    return 0;
+}
 """
 
 _CPU_LIB: Any = None
@@ -780,6 +1136,23 @@ def _get_cpu_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_uint8),
         ]
         lib.s4x_v1p1_cpu_encode_strips.restype = ctypes.c_int
+        lib.s4x_v1p1_cpu_encode_strips_ddfse.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_int8),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_int8),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        lib.s4x_v1p1_cpu_encode_strips_ddfse.restype = ctypes.c_int
         _CPU_LIB = lib
         return _CPU_LIB
     except Exception:
@@ -1117,7 +1490,475 @@ __global__ void s4x_v1p1_viterbi_kernel(
     }
 }
 
+__device__ __forceinline__ void s4x_ddfse_adjust4_gpu(
+    const float* __restrict__ w_row,
+    const float* __restrict__ U,
+    const float* __restrict__ hist,
+    int col0,
+    int taps,
+    float w_adj[4]
+) {
+    w_adj[0] = w_row[col0 + 0];
+    w_adj[1] = w_row[col0 + 1];
+    w_adj[2] = w_row[col0 + 2];
+    w_adj[3] = w_row[col0 + 3];
+    if (col0 <= 0 || taps <= 0) return;
+    int start = col0 - taps;
+    if (start < 0) start = 0;
+    for (int c = start; c < col0; ++c) {
+        float h = hist[c];
+        if (h == 0.0f) continue;
+        const float* ur = U + (size_t)c * 64 + col0;
+        w_adj[0] -= h * ur[0];
+        w_adj[1] -= h * ur[1];
+        w_adj[2] -= h * ur[2];
+        w_adj[3] -= h * ur[3];
+    }
+}
+
+__device__ __forceinline__ void s4x_ddfse_solve_err4_gpu(
+    const float* __restrict__ U,
+    int col0,
+    float e0, float e1, float e2, float e3,
+    float out[4]
+) {
+    float e[4] = {e0, e1, e2, e3};
+    float x[4];
+    for (int i = 0; i < 4; ++i) {
+        float s = e[i];
+        for (int j = 0; j < i; ++j) {
+            s -= U[(size_t)(col0 + j) * 64 + (col0 + i)] * x[j];
+        }
+        x[i] = s / U[(size_t)(col0 + i) * 64 + (col0 + i)];
+    }
+    out[0] = x[0]; out[1] = x[1]; out[2] = x[2]; out[3] = x[3];
+}
+
+__device__ __forceinline__ void s4x_ddfse_copy_hist_gpu(
+    const float* __restrict__ src,
+    float* __restrict__ dst,
+    int col0,
+    int taps
+) {
+    int start = col0 + 4 - taps;
+    if (start < 0) start = 0;
+    for (int c = start; c < col0; ++c) dst[c] = src[c];
+}
+
+template <int K_C, int F_BITS, int N_BINS>
+__global__ void s4x_v1p1_viterbi_ddfse_kernel(
+    const float* __restrict__ strips_in,
+    const float* __restrict__ imp_in,
+    const int8_t* __restrict__ g_tbl_s8,
+    const float* __restrict__ g_tbl_scaled,
+    const float* __restrict__ intra_feedback,
+    float* __restrict__ strips_out,
+    int8_t* __restrict__ q_s8_out,
+    uint8_t* __restrict__ packed_out,
+    uint8_t* __restrict__ ws_bp,
+    float* __restrict__ ws_hist,
+    int num_strips,
+    int n_starts,
+    int ddfse_taps
+) {
+    constexpr int L_BITS = 14;
+    constexpr int STRIP_W = 1024;
+    constexpr int N_STEPS = 256;
+    constexpr int S = 1 << L_BITS;
+    constexpr int B = 1 << K_C;
+    constexpr int M = S >> K_C;
+    constexpr int SHIFT_HI = L_BITS - K_C;
+    constexpr int WARM_STEPS = 24;
+    constexpr int T_BYTES = (N_STEPS * K_C) / 8;
+    constexpr int F_BYTES = (STRIP_W * F_BITS) / 8;
+    constexpr int STRIP_BYTES = T_BYTES + F_BYTES;
+    constexpr int M_MASK = M - 1;
+
+    extern __shared__ float smem[];
+    float* buf_a    = smem;
+    float* buf_b    = buf_a + S;
+    float* s_tbl    = buf_b + S;
+    float* w_buf    = s_tbl + N_BINS;
+    float* imp_buf  = w_buf + STRIP_W;
+    float* best_out = imp_buf + STRIP_W;
+
+    __shared__ int8_t s_tbl_s8[N_BINS];
+    __shared__ int8_t best_qs8[STRIP_W];
+    __shared__ uint8_t best_packed[STRIP_BYTES];
+    __shared__ int seed_states[4];
+    __shared__ int path_states[N_STEPS];
+    __shared__ float best_strip_cost;
+    __shared__ float red_val[32];
+    __shared__ int red_idx[32];
+
+    const int tid = threadIdx.x;
+    const int nthreads = blockDim.x;
+    const int bid = blockIdx.x;
+    const float* U = intra_feedback;
+
+    for (int i = tid; i < N_BINS; i += nthreads) {
+        s_tbl[i] = g_tbl_scaled[i];
+        s_tbl_s8[i] = g_tbl_s8[i];
+    }
+    __syncthreads();
+
+    uint8_t* bp = ws_bp + (size_t)bid * (size_t)N_STEPS * (size_t)M;
+    float* hist_base = ws_hist + (size_t)bid * 2u * (size_t)M * 64u;
+    float* hist_a = hist_base;
+    float* hist_b = hist_base + (size_t)M * 64u;
+
+    for (int si = bid; si < num_strips; si += gridDim.x) {
+        const float* in_ptr = strips_in + (size_t)si * STRIP_W;
+        const float* im_ptr = (imp_in != nullptr) ? (imp_in + (size_t)si * STRIP_W) : nullptr;
+        for (int i = tid; i < STRIP_W; i += nthreads) {
+            w_buf[i] = in_ptr[i];
+            imp_buf[i] = (im_ptr != nullptr) ? im_ptr[i] : 1.0f;
+        }
+        if (tid == 0) best_strip_cost = 1e30f;
+
+        float* cost_cur = buf_a;
+        float* cost_nxt = buf_b;
+        float* hist_cur = hist_a;
+        float* hist_nxt = hist_b;
+        for (int s = tid; s < S; s += nthreads) cost_cur[s] = 0.0f;
+        for (int i = tid; i < M * 64; i += nthreads) hist_cur[i] = 0.0f;
+        __syncthreads();
+
+        /* ---------- warmup over last WARM_STEPS ---------- */
+        for (int t = N_STEPS - WARM_STEPS; t < N_STEPS; ++t) {
+            int s_in = t & 15;
+            int col0 = 4 * s_in;
+            const float* w_row = w_buf + (size_t)t * 4u - (size_t)col0;
+            float i0 = imp_buf[4*t+0], i1 = imp_buf[4*t+1], i2 = imp_buf[4*t+2], i3 = imp_buf[4*t+3];
+            for (int m = tid; m < M; m += nthreads) {
+                int p_base = m << K_C;
+                float best_p = cost_cur[p_base];
+                #pragma unroll
+                for (int k = 1; k < B; ++k) {
+                    float c = cost_cur[p_base | k];
+                    if (c < best_p) best_p = c;
+                }
+                float w_adj[4];
+                s4x_ddfse_adjust4_gpu(w_row, U, hist_cur + (size_t)m * 64u, col0, ddfse_taps, w_adj);
+                #pragma unroll
+                for (int c = 0; c < B; ++c) {
+                    int s_new = m | (c << SHIFT_HI);
+                    uint32_t h = s4x_mix32_h1((uint32_t)s_new, (uint32_t)t);
+                    uint32_t u0, u1, u2, u3, df, db;
+                    extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
+                    float dv;
+                    float err = i0 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[0], u0, s_tbl, dv, df, db)
+                              + i1 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[1], u1, s_tbl, dv, df, db)
+                              + i2 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[2], u2, s_tbl, dv, df, db)
+                              + i3 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[3], u3, s_tbl, dv, df, db);
+                    cost_nxt[s_new] = best_p + err;
+                }
+            }
+            __syncthreads();
+            if (s_in != 15) {
+                for (int mp = tid; mp < M; mp += nthreads) {
+                    int p_base = mp << K_C;
+                    float best_c = cost_nxt[p_base];
+                    int best_k = 0;
+                    #pragma unroll
+                    for (int k = 1; k < B; ++k) {
+                        float c = cost_nxt[p_base | k];
+                        if (c < best_c) { best_c = c; best_k = k; }
+                    }
+                    int p_state = p_base | best_k;
+                    int old_m = p_state & M_MASK;
+                    float w_adj[4];
+                    s4x_ddfse_adjust4_gpu(w_row, U, hist_cur + (size_t)old_m * 64u, col0, ddfse_taps, w_adj);
+                    uint32_t h = s4x_mix32_h1((uint32_t)p_state, (uint32_t)t);
+                    uint32_t u0, u1, u2, u3, df, db;
+                    extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
+                    float q0, q1, q2, q3;
+                    best_fine_v1p1<F_BITS, N_BINS>(w_adj[0], u0, s_tbl, q0, df, db);
+                    best_fine_v1p1<F_BITS, N_BINS>(w_adj[1], u1, s_tbl, q1, df, db);
+                    best_fine_v1p1<F_BITS, N_BINS>(w_adj[2], u2, s_tbl, q2, df, db);
+                    best_fine_v1p1<F_BITS, N_BINS>(w_adj[3], u3, s_tbl, q3, df, db);
+                    float err4[4];
+                    s4x_ddfse_solve_err4_gpu(
+                        U, col0,
+                        w_adj[0] - q0, w_adj[1] - q1, w_adj[2] - q2, w_adj[3] - q3, err4
+                    );
+                    const float* src = hist_cur + (size_t)old_m * 64u;
+                    float* dst = hist_nxt + (size_t)mp * 64u;
+                    s4x_ddfse_copy_hist_gpu(src, dst, col0, ddfse_taps);
+                    dst[col0 + 0] = err4[0]; dst[col0 + 1] = err4[1];
+                    dst[col0 + 2] = err4[2]; dst[col0 + 3] = err4[3];
+                }
+                __syncthreads();
+                float* tmp_h = hist_cur; hist_cur = hist_nxt; hist_nxt = tmp_h;
+            }
+            float* tmp_c = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp_c;
+            __syncthreads();
+        }
+
+        int ns = min(max(n_starts, 1), 4);
+        for (int k = 0; k < ns; ++k) {
+            int bi = block_argmin_excl(cost_cur, S, tid, nthreads, seed_states, k, red_val, red_idx);
+            if (tid == 0) seed_states[k] = bi;
+            __syncthreads();
+        }
+
+        for (int st = 0; st < ns; ++st) {
+            int s_seed = seed_states[st];
+            cost_cur = buf_a;
+            cost_nxt = buf_b;
+            hist_cur = hist_a;
+            hist_nxt = hist_b;
+            for (int s = tid; s < S; s += nthreads) cost_cur[s] = (s == s_seed) ? 0.0f : 1e20f;
+            for (int i = tid; i < M * 64; i += nthreads) hist_cur[i] = 0.0f;
+            __syncthreads();
+
+            for (int t = 0; t < N_STEPS; ++t) {
+                int s_in = t & 15;
+                int col0 = 4 * s_in;
+                const float* w_row = w_buf + (size_t)t * 4u - (size_t)col0;
+                uint8_t* bp_row = bp + (size_t)t * (size_t)M;
+                float i0 = imp_buf[4*t+0], i1 = imp_buf[4*t+1], i2 = imp_buf[4*t+2], i3 = imp_buf[4*t+3];
+
+                for (int m = tid; m < M; m += nthreads) {
+                    int p_base = m << K_C;
+                    float best_p = cost_cur[p_base];
+                    uint8_t win_k = 0;
+                    #pragma unroll
+                    for (int k = 1; k < B; ++k) {
+                        float c = cost_cur[p_base | k];
+                        if (c < best_p) { best_p = c; win_k = (uint8_t)k; }
+                    }
+                    bp_row[m] = win_k;
+                    float w_adj[4];
+                    s4x_ddfse_adjust4_gpu(w_row, U, hist_cur + (size_t)m * 64u, col0, ddfse_taps, w_adj);
+                    #pragma unroll
+                    for (int c = 0; c < B; ++c) {
+                        int s_new = m | (c << SHIFT_HI);
+                        uint32_t h = s4x_mix32_h1((uint32_t)s_new, (uint32_t)t);
+                        uint32_t u0, u1, u2, u3, df, db;
+                        extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
+                        float dv;
+                        float err = i0 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[0], u0, s_tbl, dv, df, db)
+                                  + i1 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[1], u1, s_tbl, dv, df, db)
+                                  + i2 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[2], u2, s_tbl, dv, df, db)
+                                  + i3 * best_fine_v1p1<F_BITS, N_BINS>(w_adj[3], u3, s_tbl, dv, df, db);
+                        cost_nxt[s_new] = best_p + err;
+                    }
+                }
+                __syncthreads();
+                if (s_in != 15) {
+                    for (int mp = tid; mp < M; mp += nthreads) {
+                        int p_base = mp << K_C;
+                        float best_c = cost_nxt[p_base];
+                        int best_k = 0;
+                        #pragma unroll
+                        for (int k = 1; k < B; ++k) {
+                            float c = cost_nxt[p_base | k];
+                            if (c < best_c) { best_c = c; best_k = k; }
+                        }
+                        int p_state = p_base | best_k;
+                        int old_m = p_state & M_MASK;
+                        float w_adj[4];
+                        s4x_ddfse_adjust4_gpu(w_row, U, hist_cur + (size_t)old_m * 64u, col0, ddfse_taps, w_adj);
+                        uint32_t h = s4x_mix32_h1((uint32_t)p_state, (uint32_t)t);
+                        uint32_t u0, u1, u2, u3, df, db;
+                        extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
+                        float q0, q1, q2, q3;
+                        best_fine_v1p1<F_BITS, N_BINS>(w_adj[0], u0, s_tbl, q0, df, db);
+                        best_fine_v1p1<F_BITS, N_BINS>(w_adj[1], u1, s_tbl, q1, df, db);
+                        best_fine_v1p1<F_BITS, N_BINS>(w_adj[2], u2, s_tbl, q2, df, db);
+                        best_fine_v1p1<F_BITS, N_BINS>(w_adj[3], u3, s_tbl, q3, df, db);
+                        float err4[4];
+                        s4x_ddfse_solve_err4_gpu(
+                            U, col0,
+                            w_adj[0] - q0, w_adj[1] - q1, w_adj[2] - q2, w_adj[3] - q3, err4
+                        );
+                        const float* src = hist_cur + (size_t)old_m * 64u;
+                        float* dst = hist_nxt + (size_t)mp * 64u;
+                        s4x_ddfse_copy_hist_gpu(src, dst, col0, ddfse_taps);
+                        dst[col0 + 0] = err4[0]; dst[col0 + 1] = err4[1];
+                        dst[col0 + 2] = err4[2]; dst[col0 + 3] = err4[3];
+                    }
+                    __syncthreads();
+                    float* tmp_h = hist_cur; hist_cur = hist_nxt; hist_nxt = tmp_h;
+                }
+                float* tmp_c = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp_c;
+                __syncthreads();
+            }
+
+            if (tid == 0) {
+                float cyc = cost_cur[s_seed];
+                if (cyc < best_strip_cost) {
+                    best_strip_cost = cyc;
+                    if (packed_out != nullptr) {
+                        for (int i = 0; i < STRIP_BYTES; ++i) best_packed[i] = 0u;
+                    }
+                    int cur_s = s_seed;
+                    for (int t = N_STEPS - 1; t >= 0; --t) {
+                        path_states[t] = cur_s;
+                        int m = cur_s & M_MASK;
+                        uint8_t win_k = bp[(size_t)t * (size_t)M + (size_t)m];
+                        cur_s = (m << K_C) | (int)win_k;
+                    }
+                    float path_hist[64];
+                    for (int i = 0; i < 64; ++i) path_hist[i] = 0.0f;
+                    uint32_t* t_words = reinterpret_cast<uint32_t*>(best_packed);
+                    uint32_t* f_words = reinterpret_cast<uint32_t*>(best_packed + T_BYTES);
+                    for (int t = 0; t < N_STEPS; ++t) {
+                        int s_in = t & 15;
+                        int col0 = 4 * s_in;
+                        const float* w_row = w_buf + (size_t)t * 4u - (size_t)col0;
+                        if (s_in == 0) {
+                            for (int i = 0; i < 64; ++i) path_hist[i] = 0.0f;
+                        }
+                        int cur_state = path_states[t];
+                        float w_adj[4];
+                        s4x_ddfse_adjust4_gpu(w_row, U, path_hist, col0, ddfse_taps, w_adj);
+                        uint32_t h = s4x_mix32_h1((uint32_t)cur_state, (uint32_t)t);
+                        uint32_t u[4];
+                        extract_u4_v1p1<F_BITS, N_BINS>(h, u[0], u[1], u[2], u[3]);
+                        float qv[4];
+                        uint32_t fs[4], bs[4];
+                        for (int j = 0; j < 4; ++j) {
+                            best_fine_v1p1<F_BITS, N_BINS>(w_adj[j], u[j], s_tbl, qv[j], fs[j], bs[j]);
+                            best_out[4*t+0 + j] = qv[j];
+                            best_qs8[4*t+0 + j] = s_tbl_s8[bs[j]];
+                        }
+                        float err4[4];
+                        s4x_ddfse_solve_err4_gpu(
+                            U, col0,
+                            w_adj[0] - qv[0], w_adj[1] - qv[1], w_adj[2] - qv[2], w_adj[3] - qv[3], err4
+                        );
+                        path_hist[col0 + 0] = err4[0]; path_hist[col0 + 1] = err4[1];
+                        path_hist[col0 + 2] = err4[2]; path_hist[col0 + 3] = err4[3];
+                        if (packed_out != nullptr) {
+                            uint32_t c_bits = (uint32_t)(cur_state >> SHIFT_HI) & ((1u << K_C) - 1u);
+                            uint32_t tb = (uint32_t)t * (uint32_t)K_C;
+                            t_words[tb >> 5] |= (c_bits << (tb & 31u));
+                            for (int j = 0; j < 4; ++j) {
+                                uint32_t fb = (uint32_t)(4 * t + j) * (uint32_t)F_BITS;
+                                uint32_t wi = fb >> 5;
+                                uint32_t bo = fb & 31u;
+                                f_words[wi] |= (fs[j] << bo);
+                                if (bo + F_BITS > 32u) {
+                                    f_words[wi + 1u] |= (fs[j] >> (32u - bo));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        float* out_ptr = strips_out + (size_t)si * STRIP_W;
+        int8_t* q_ptr  = q_s8_out + (size_t)si * STRIP_W;
+        for (int i = tid; i < STRIP_W; i += nthreads) {
+            out_ptr[i] = best_out[i];
+            q_ptr[i] = best_qs8[i];
+        }
+        if (packed_out != nullptr) {
+            uint8_t* p_ptr = packed_out + (size_t)si * STRIP_BYTES;
+            for (int i = tid; i < STRIP_BYTES; i += nthreads) p_ptr[i] = best_packed[i];
+        }
+        __syncthreads();
+    }
+}
+
 static torch::Tensor g_ws_bp;
+static torch::Tensor g_ws_hist;
+
+std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
+    torch::Tensor strips_in,
+    c10::optional<torch::Tensor> imp_in_opt,
+    torch::Tensor tbl_s8,
+    torch::Tensor tbl_scaled,
+    int k_c,
+    int f_bits,
+    int n_bins,
+    int n_starts,
+    bool return_packed,
+    torch::Tensor intra_feedback,
+    int ddfse_taps
+) {
+    TORCH_CHECK(ddfse_taps > 0 && ddfse_taps <= 60, "ddfse_taps must be in [1, 60]");
+    TORCH_CHECK(strips_in.is_cuda() && strips_in.dtype() == torch::kFloat32, "strips_in must be CUDA float32");
+    TORCH_CHECK(strips_in.dim() == 2 && strips_in.size(1) == 1024, "strips_in must be [num_strips, 1024]");
+    TORCH_CHECK(intra_feedback.is_cuda() && intra_feedback.dtype() == torch::kFloat32, "intra_feedback must be CUDA float32");
+    TORCH_CHECK(intra_feedback.dim() == 2 && intra_feedback.size(0) == 64 && intra_feedback.size(1) == 64,
+                "intra_feedback must be [64, 64]");
+    strips_in = strips_in.contiguous();
+    tbl_s8 = tbl_s8.contiguous();
+    tbl_scaled = tbl_scaled.contiguous();
+    intra_feedback = intra_feedback.contiguous();
+
+    int num_strips = (int)strips_in.size(0);
+    auto strips_out = torch::empty_like(strips_in);
+    auto q_s8_out = torch::empty({num_strips, 1024}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kInt8));
+    int strip_bytes = (256 * k_c) / 8 + (1024 * f_bits) / 8;
+    torch::Tensor packed_out = return_packed
+        ? torch::empty({num_strips, strip_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8))
+        : torch::empty({0}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
+    if (num_strips == 0) return {strips_out, q_s8_out, packed_out};
+
+    const float* imp_ptr = nullptr;
+    torch::Tensor imp_contig;
+    if (imp_in_opt.has_value()) {
+        imp_contig = imp_in_opt.value().contiguous();
+        imp_ptr = imp_contig.data_ptr<float>();
+    }
+
+    int S = 1 << 14;
+    int M = S >> k_c;
+    int grid = min(num_strips, 108);
+    int threads = min(M, 1024);
+
+    int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
+    if (!g_ws_bp.defined() || g_ws_bp.device() != strips_in.device() || g_ws_bp.numel() < need_bytes) {
+        g_ws_bp = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
+    }
+    int64_t need_hist = (int64_t)grid * 2LL * (int64_t)M * 64LL;
+    if (!g_ws_hist.defined() || g_ws_hist.device() != strips_in.device() || g_ws_hist.numel() < need_hist) {
+        g_ws_hist = torch::empty({need_hist}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+    }
+
+    size_t smem = (size_t)(2 * S + n_bins + 3 * 1024) * sizeof(float);
+    uint8_t* p_ptr = return_packed ? packed_out.data_ptr<uint8_t>() : nullptr;
+
+    auto launch = [&](auto K_t, auto F_t, auto NB_t) {
+        constexpr int K = decltype(K_t)::value;
+        constexpr int F = decltype(F_t)::value;
+        constexpr int NB = decltype(NB_t)::value;
+        cudaFuncSetAttribute(
+            s4x_v1p1_viterbi_ddfse_kernel<K, F, NB>,
+            cudaFuncAttributeMaxDynamicSharedMemorySize,
+            (int)smem
+        );
+        s4x_v1p1_viterbi_ddfse_kernel<K, F, NB><<<grid, threads, smem>>>(
+            strips_in.data_ptr<float>(),
+            imp_ptr,
+            tbl_s8.data_ptr<int8_t>(),
+            tbl_scaled.data_ptr<float>(),
+            intra_feedback.data_ptr<float>(),
+            strips_out.data_ptr<float>(),
+            q_s8_out.data_ptr<int8_t>(),
+            p_ptr,
+            g_ws_bp.data_ptr<uint8_t>(),
+            g_ws_hist.data_ptr<float>(),
+            num_strips,
+            n_starts,
+            ddfse_taps
+        );
+    };
+
+    if      (k_c == 2 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
+    else if (k_c == 4 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
+    else if (k_c == 2 && f_bits == 3 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,3>{}, std::integral_constant<int,256>{});
+    else if (k_c == 4 && f_bits == 3 && n_bins == 1024) launch(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1024>{});
+    else TORCH_CHECK(false, "Unsupported S4X-RPQ v1.1 profile");
+
+    return {strips_out, q_s8_out, packed_out};
+}
 
 std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
     torch::Tensor strips_in,
@@ -1210,6 +2051,19 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
     int n_starts,
     bool return_packed
 );
+std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
+    torch::Tensor strips_in,
+    c10::optional<torch::Tensor> imp_in_opt,
+    torch::Tensor tbl_s8,
+    torch::Tensor tbl_scaled,
+    int k_c,
+    int f_bits,
+    int n_bins,
+    int n_starts,
+    bool return_packed,
+    torch::Tensor intra_feedback,
+    int ddfse_taps
+);
 """
 
 _CUDA_EXT: Any = None
@@ -1229,7 +2083,7 @@ def _get_cuda_ext() -> Any:
             name=f"s4x_rpq_v1p1_cuda_ext_sm{sm}",
             cpp_sources=_CPP_SRC,
             cuda_sources=_CUDA_SRC,
-            functions=["s4x_v1p1_cuda_encode_strips"],
+            functions=["s4x_v1p1_cuda_encode_strips", "s4x_v1p1_cuda_encode_strips_ddfse"],
             extra_cuda_cflags=["-O3", "--use_fast_math", arch_flag],
             verbose=False,
         )
@@ -1420,10 +2274,17 @@ def _encode_strips_c99_buffers(
     prof: ProfileSpec,
     unit: float,
     n_starts: int = 2,
+    ddfse_taps: int = 0,
+    intra_feedback_f32: Optional[array.array] = None,
 ) -> Tuple[array.array, array.array, bytearray]:
     num_strips = len(strips_f32) // STRIP_W
     lib = _get_cpu_c_lib()
     if lib is None:
+        if ddfse_taps > 0:
+            raise RuntimeError(
+                "DDFSE intra-strip feedback requires a C compiler for the C99 CPU backend "
+                "or a CUDA device; the pure-Python fallback only supports ddfse_taps=0"
+            )
         out_l, qs8_l, pack_b = _encode_strips_pure_python(strips_f32, imp_f32, prof, unit, n_starts=n_starts)
         return array.array("f", out_l), array.array("b", qs8_l), bytearray(pack_b)
 
@@ -1441,14 +2302,99 @@ def _encode_strips_c99_buffers(
     qs8_ptr = (ctypes.c_int8 * len(out_qs8)).from_buffer(out_qs8)
     pk_ptr = (ctypes.c_uint8 * len(out_packed)).from_buffer(out_packed)
 
-    rc = lib.s4x_v1p1_cpu_encode_strips(
-        in_ptr, imp_ptr, tbl_s8_arr, tbl_scaled_arr,
-        num_strips, prof.k_c, prof.f_bits, prof.n_bins, n_starts,
-        out_ptr, qs8_ptr, pk_ptr,
-    )
+    if ddfse_taps > 0:
+        if intra_feedback_f32 is None or len(intra_feedback_f32) != STRIP_COLS * STRIP_COLS:
+            raise ValueError("ddfse_taps > 0 requires intra_feedback as a 64x64 upper-triangular matrix")
+        fb_arr = (ctypes.c_float * (STRIP_COLS * STRIP_COLS)).from_buffer(intra_feedback_f32)
+        rc = lib.s4x_v1p1_cpu_encode_strips_ddfse(
+            in_ptr, imp_ptr, tbl_s8_arr, tbl_scaled_arr,
+            num_strips, prof.k_c, prof.f_bits, prof.n_bins, n_starts,
+            fb_arr, int(ddfse_taps),
+            out_ptr, qs8_ptr, pk_ptr,
+        )
+    else:
+        rc = lib.s4x_v1p1_cpu_encode_strips(
+            in_ptr, imp_ptr, tbl_s8_arr, tbl_scaled_arr,
+            num_strips, prof.k_c, prof.f_bits, prof.n_bins, n_starts,
+            out_ptr, qs8_ptr, pk_ptr,
+        )
     if rc != 0:
         raise RuntimeError(f"C99 S4X-RPQ v1.1 CPU encoder returned error code {rc}")
     return out_f32, out_qs8, out_packed
+
+
+def _validate_ddfse_args(
+    ddfse_taps: int,
+    intra_feedback: Any,
+) -> int:
+    taps = int(ddfse_taps)
+    if taps < 0 or taps > STRIP_COLS - 4:
+        raise ValueError(f"ddfse_taps must be in [0, {STRIP_COLS - 4}], got {ddfse_taps}")
+    if taps == 0:
+        return 0
+    if intra_feedback is None:
+        raise ValueError("ddfse_taps > 0 requires intra_feedback (64x64 upper-triangular LDLQ factor)")
+    return taps
+
+
+def _intra_feedback_to_float_list(intra_feedback: Any, taps: int) -> Optional[List[float]]:
+    """Validate and flatten a 64x64 upper-triangular intra-strip feedback matrix."""
+    if taps <= 0:
+        return None
+    vals: List[float]
+    if torch is not None and isinstance(intra_feedback, torch.Tensor):
+        t = intra_feedback.detach().to(device="cpu", dtype=torch.float32)
+        if tuple(t.shape) != (STRIP_COLS, STRIP_COLS):
+            raise ValueError(f"intra_feedback must have shape (64, 64), got {tuple(t.shape)}")
+        vals = [float(v) for v in t.contiguous().view(-1).tolist()]
+    elif np is not None and isinstance(intra_feedback, np.ndarray):
+        arr = np.asarray(intra_feedback, dtype=np.float32)
+        if arr.shape != (STRIP_COLS, STRIP_COLS):
+            raise ValueError(f"intra_feedback must have shape (64, 64), got {arr.shape}")
+        vals = [float(v) for v in arr.astype(np.float32).reshape(-1).tolist()]
+    elif isinstance(intra_feedback, (list, tuple)):
+        if len(intra_feedback) == STRIP_COLS and isinstance(intra_feedback[0], (list, tuple)):
+            flat: List[float] = []
+            for row in intra_feedback:
+                if len(row) != STRIP_COLS:
+                    raise ValueError("intra_feedback rows must have length 64")
+                flat.extend(float(v) for v in row)
+            vals = flat
+        elif len(intra_feedback) == STRIP_COLS * STRIP_COLS:
+            vals = [float(v) for v in intra_feedback]
+        else:
+            raise ValueError("intra_feedback must be a 64x64 matrix or flat list of 4096 floats")
+    else:
+        raise ValueError(f"unsupported intra_feedback type: {type(intra_feedback)!r}")
+
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError("intra_feedback contains non-finite values")
+    # Upper-triangular validation (allow fp32 noise on the lower triangle).
+    max_abs = max(1.0, max(abs(v) for v in vals))
+    for r in range(STRIP_COLS):
+        for c in range(r):
+            if abs(vals[r * STRIP_COLS + c]) > 1e-6 * max_abs:
+                raise ValueError(
+                    f"intra_feedback must be upper triangular (nonzero lower entry at ({r},{c}))"
+                )
+    for i in range(STRIP_COLS):
+        if abs(vals[i * STRIP_COLS + i]) < 1e-12:
+            raise ValueError(f"intra_feedback diagonal entry {i} is zero")
+    return vals
+
+
+def _intra_feedback_to_tensor(intra_feedback: Any, device: Any, taps: int) -> Any:
+    if taps <= 0:
+        return None
+    if torch is not None and isinstance(intra_feedback, torch.Tensor):
+        t = intra_feedback.to(device=device, dtype=torch.float32).contiguous()
+        if tuple(t.shape) != (STRIP_COLS, STRIP_COLS):
+            raise ValueError(f"intra_feedback must have shape (64, 64), got {tuple(t.shape)}")
+        # Validate on CPU values through the same path, then return the contiguous tensor.
+        _intra_feedback_to_float_list(intra_feedback, taps)
+        return t
+    vals = _intra_feedback_to_float_list(intra_feedback, taps)
+    return torch.tensor(vals, device=device, dtype=torch.float32).view(STRIP_COLS, STRIP_COLS).contiguous()
 
 
 def encode_strips(
@@ -1458,6 +2404,8 @@ def encode_strips(
     importance: Any = None,
     n_starts: int = 2,
     return_packed: bool = True,
+    ddfse_taps: int = 0,
+    intra_feedback: Any = None,
 ) -> Tuple[Any, Any, Optional[Any]]:
     """
     Encode normalized [num_strips, 1024] weight strips with S4X-RPQ v1.1 Viterbi.
@@ -1475,6 +2423,11 @@ def encode_strips(
     """
     prof = get_profile(profile)
     u = prof.default_unit if unit is None else float(unit)
+    taps = _validate_ddfse_args(ddfse_taps, intra_feedback)
+    # Validate intra_feedback eagerly (also when ddfse_taps == 0 we ignore it for
+    # exact baseline bit-identity).
+    intra_fb_flat = _intra_feedback_to_float_list(intra_feedback, taps) if taps > 0 else None
+    intra_fb_f32 = array.array("f", intra_fb_flat) if intra_fb_flat is not None else None
 
     # Path A: PyTorch Tensor
     if torch is not None and isinstance(strips_in, torch.Tensor):
@@ -1487,11 +2440,20 @@ def encode_strips(
             tbl_s8_t = torch.tensor(build_s8_table(prof.n_bins), device=strips_in.device, dtype=torch.int8)
             tbl_scaled = (base_tbl * float(u)).contiguous()
             imp_arg = importance.to(device=strips_in.device, dtype=torch.float32).contiguous() if importance is not None else None
-            q_f32, q_s8, packed = ext.s4x_v1p1_cuda_encode_strips(
-                strips_in.to(torch.float32).contiguous(),
-                imp_arg, tbl_s8_t, tbl_scaled,
-                prof.k_c, prof.f_bits, prof.n_bins, int(n_starts), bool(return_packed),
-            )
+            if taps > 0:
+                fb_t = _intra_feedback_to_tensor(intra_feedback, strips_in.device, taps)
+                q_f32, q_s8, packed = ext.s4x_v1p1_cuda_encode_strips_ddfse(
+                    strips_in.to(torch.float32).contiguous(),
+                    imp_arg, tbl_s8_t, tbl_scaled,
+                    prof.k_c, prof.f_bits, prof.n_bins, int(n_starts), bool(return_packed),
+                    fb_t, taps,
+                )
+            else:
+                q_f32, q_s8, packed = ext.s4x_v1p1_cuda_encode_strips(
+                    strips_in.to(torch.float32).contiguous(),
+                    imp_arg, tbl_s8_t, tbl_scaled,
+                    prof.k_c, prof.f_bits, prof.n_bins, int(n_starts), bool(return_packed),
+                )
             return q_f32, q_s8, (packed if return_packed else None)
 
         # PyTorch CPU -> C99 fast backend
@@ -1501,7 +2463,10 @@ def encode_strips(
         if importance is not None:
             imp_f = array.array("f")
             imp_f.frombytes(importance.detach().cpu().to(torch.float32).contiguous().view(-1).view(torch.uint8).numpy().tobytes())
-        out_f, out_q, out_p = _encode_strips_c99_buffers(flat_f, imp_f, prof, u, n_starts=n_starts)
+        out_f, out_q, out_p = _encode_strips_c99_buffers(
+            flat_f, imp_f, prof, u, n_starts=n_starts,
+            ddfse_taps=taps, intra_feedback_f32=intra_fb_f32,
+        )
         q_f32_t = torch.frombuffer(bytearray(out_f.tobytes()), dtype=torch.float32).reshape(num_strips, STRIP_W).clone()
         q_s8_t = torch.frombuffer(bytearray(out_q.tobytes()), dtype=torch.int8).reshape(num_strips, STRIP_W).clone()
         packed_t = (
@@ -1524,7 +2489,10 @@ def encode_strips(
             imp_arr = np.ascontiguousarray(importance, dtype=np.float32)
             imp_f = array.array("f")
             imp_f.frombytes(imp_arr.tobytes())
-        out_f, out_q, out_p = _encode_strips_c99_buffers(flat_f, imp_f, prof, u, n_starts=n_starts)
+        out_f, out_q, out_p = _encode_strips_c99_buffers(
+            flat_f, imp_f, prof, u, n_starts=n_starts,
+            ddfse_taps=taps, intra_feedback_f32=intra_fb_f32,
+        )
         q_f32_np = np.frombuffer(out_f.tobytes(), dtype=np.float32).reshape(num_strips, STRIP_W).copy()
         q_s8_np = np.frombuffer(out_q.tobytes(), dtype=np.int8).reshape(num_strips, STRIP_W).copy()
         packed_np = (
@@ -1553,7 +2521,10 @@ def encode_strips(
         else:
             imp_f = array.array("f", (float(v) for v in importance))
 
-    out_f, out_q, out_p = _encode_strips_c99_buffers(flat_f, imp_f, prof, u, n_starts=n_starts)
+    out_f, out_q, out_p = _encode_strips_c99_buffers(
+        flat_f, imp_f, prof, u, n_starts=n_starts,
+        ddfse_taps=taps, intra_feedback_f32=intra_fb_f32,
+    )
     q_f32_py = [list(out_f[i * STRIP_W : (i + 1) * STRIP_W]) for i in range(num_strips)]
     q_s8_py = [list(out_q[i * STRIP_W : (i + 1) * STRIP_W]) for i in range(num_strips)]
     packed_py = (
@@ -1611,6 +2582,42 @@ def _f32_round(x: float) -> float:
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def _slice_hinv_block(hinv_u: Any, i1: int, i2: int) -> Any:
+    if torch is not None and isinstance(hinv_u, torch.Tensor):
+        return hinv_u[i1:i2, i1:i2]
+    if np is not None and isinstance(hinv_u, np.ndarray):
+        return np.ascontiguousarray(hinv_u[i1:i2, i1:i2])
+    # list-of-lists
+    return [list(map(float, hinv_u[r][i1:i2])) for r in range(i1, i2)]
+
+
+def _slice_hinv_rows(hinv_u: Any, i1: int, i2: int, j1: int) -> Any:
+    if torch is not None and isinstance(hinv_u, torch.Tensor):
+        return hinv_u[i1:i2, j1:]
+    if np is not None and isinstance(hinv_u, np.ndarray):
+        return np.ascontiguousarray(hinv_u[i1:i2, j1:])
+    return [list(map(float, hinv_u[r][j1:])) for r in range(i1, i2)]
+
+
+def _solve_upper_T_block(U: List[List[float]], E: List[List[float]]) -> List[List[float]]:
+    """Solve U^T X = E for row-major U[n,n] upper and E[n,m], returning X[n,m]."""
+    n = len(U)
+    m = len(E[0]) if n else 0
+    X = [[0.0] * m for _ in range(n)]
+    for i in range(n):
+        uii = float(U[i][i])
+        if abs(uii) < 1e-12:
+            raise ValueError(f"singular upper-triangular feedback matrix at diagonal {i}")
+        Xi = X[i]
+        Ei = E[i]
+        for k in range(m):
+            s = float(Ei[k])
+            for j in range(i):
+                s -= float(U[j][i]) * X[j][k]
+            Xi[k] = s / uii
+    return X
+
+
 def quantize_linear_weight(
     w: Any,
     profile: Union[str, ProfileSpec] = "rpq_3p0",
@@ -1622,6 +2629,7 @@ def quantize_linear_weight(
     dead_cols: Any = None,
     row_importance: Any = None,
     calibrate: bool = False,
+    ddfse_taps: int = 0,
 ) -> Dict[str, Any]:
     """
     Quantize a 2D linear weight matrix W of shape [N, K] into S4X-RPQ v1.1 strips.
@@ -1642,6 +2650,11 @@ def quantize_linear_weight(
       - shape     : (N, K)
     """
     prof = get_profile(profile)
+    taps = int(ddfse_taps)
+    if taps < 0 or taps > STRIP_COLS - 4:
+        raise ValueError(f"ddfse_taps must be in [0, {STRIP_COLS - 4}], got {ddfse_taps}")
+    if taps > 0 and hinv_u is None:
+        raise ValueError("ddfse_taps > 0 requires hinv_u (upper-triangular LDLQ factor of H^{-1})")
 
     # Branch 1: PyTorch Tensor (CPU or CUDA)
     if torch is not None and isinstance(w, torch.Tensor):
@@ -1683,8 +2696,12 @@ def quantize_linear_weight(
             i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
             w_blk = w_norm[:, i1:i2].contiguous()
             strips = w_blk.view(nt, STRIP_W).contiguous()
+            intra_fb = None
+            if taps > 0:
+                intra_fb = _slice_hinv_block(hinv_u, i1, i2).to(w_blk.device, dtype=torch.float32)
             q_f32_s, q_s8_s, p_s = encode_strips(
-                strips, prof, unit=u, importance=imp_strips, n_starts=n_starts, return_packed=True
+                strips, prof, unit=u, importance=imp_strips, n_starts=n_starts, return_packed=True,
+                ddfse_taps=taps, intra_feedback=intra_fb,
             )
             q_s8_mat[:, i1:i2] = q_s8_s.cpu().view(N, STRIP_COLS)
             q_data[:, j, :] = p_s.cpu()
@@ -1744,10 +2761,22 @@ def quantize_linear_weight(
 
         for j in range(kt):
             i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
-            strips = np.ascontiguousarray(w_norm[:, i1:i2]).reshape(nt, STRIP_W)
-            _, q_s8_s, p_s = encode_strips(strips, prof, unit=u, n_starts=n_starts, return_packed=True)
+            w_blk = np.ascontiguousarray(w_norm[:, i1:i2])
+            strips = w_blk.reshape(nt, STRIP_W)
+            intra_fb = _slice_hinv_block(hinv_u, i1, i2) if taps > 0 else None
+            q_f32_s, q_s8_s, p_s = encode_strips(
+                strips, prof, unit=u, n_starts=n_starts, return_packed=True,
+                ddfse_taps=taps, intra_feedback=intra_fb,
+            )
             q_s8_mat[:, i1:i2] = q_s8_s.reshape(N, STRIP_COLS)
             q_data[:, j, :] = p_s
+            if hinv_u is not None and i2 < K:
+                q_blk = q_f32_s.reshape(N, STRIP_COLS).astype(np.float32)
+                hinv1 = np.asarray(_slice_hinv_block(hinv_u, i1, i2), dtype=np.float32)
+                diff = (w_blk - q_blk).T
+                err1 = np.linalg.solve(hinv1.T, diff).T
+                later = np.asarray(_slice_hinv_rows(hinv_u, i1, i2, i2), dtype=np.float32)
+                w_norm[:, i2:] -= err1 @ later
 
         s_row_eff = np.ascontiguousarray((s_row.reshape(-1) * np.float32(u)), dtype=np.float32)
         q_rot = q_s8_mat.astype(np.float32) * s_row_eff[:, None]
@@ -1805,14 +2834,33 @@ def quantize_linear_weight(
             for rr in range(ni * STRIP_ROWS, (ni + 1) * STRIP_ROWS):
                 strip.extend(w_norm[rr][i1:i2])
             strips.append(strip)
-        _, q_s8_s, p_s = encode_strips(strips, prof, unit=u, n_starts=n_starts, return_packed=True)
+        intra_fb = _slice_hinv_block(hinv_u, i1, i2) if taps > 0 else None
+        q_f32_s, q_s8_s, p_s = encode_strips(
+            strips, prof, unit=u, n_starts=n_starts, return_packed=True,
+            ddfse_taps=taps, intra_feedback=intra_fb,
+        )
+        q_blk_rows = [[0.0] * STRIP_COLS for _ in range(N)]
         for ni in range(nt):
             off = (ni * kt + j) * prof.strip_bytes
             q_data_bytes[off : off + prof.strip_bytes] = p_s[ni]
             qs = q_s8_s[ni]
+            qf = q_f32_s[ni]
             for dr in range(STRIP_ROWS):
                 r = ni * STRIP_ROWS + dr
                 q_s8_mat[r][i1:i2] = qs[dr * STRIP_COLS : (dr + 1) * STRIP_COLS]
+                q_blk_rows[r] = [float(v) for v in qf[dr * STRIP_COLS : (dr + 1) * STRIP_COLS]]
+        if hinv_u is not None and i2 < K:
+            hinv1 = [[float(v) for v in row] for row in _slice_hinv_block(hinv_u, i1, i2)]
+            later = [[float(v) for v in row] for row in _slice_hinv_rows(hinv_u, i1, i2, i2)]
+            # diff^T is 64 x N; solve U^T X = diff^T then update future columns.
+            diff_t = [[w_norm[r][i1 + c] - q_blk_rows[r][c] for r in range(N)] for c in range(STRIP_COLS)]
+            err_t = _solve_upper_T_block(hinv1, diff_t)  # [64][N]
+            for r in range(N):
+                for c2 in range(K - i2):
+                    acc = 0.0
+                    for c in range(STRIP_COLS):
+                        acc += err_t[c][r] * later[c][c2]
+                    w_norm[r][i2 + c2] -= acc
 
     s_row_eff = [_f32_round(sr * float(u)) for sr in s_row]
     q_rot = [[_f32_round(float(q_s8_mat[r][c]) * s_row_eff[r]) for c in range(K)] for r in range(N)]

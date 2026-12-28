@@ -11,7 +11,8 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 | `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI (supports `--target-size` and `--allocation-plan`). |
 | `auto_alloc.py` | Target-size parser, zero-profiling default mixed-rate allocator (`dense rpq_4p0` + uniform/adjacent `routed_experts`), optional exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |
 | `recipes/qwen4_35b_a3b.json` | Verified quantization recipe for `Qwen/Qwen4-35B-A3B` with calibrated units, preserved BF16 tensors, and `80,189`-position KL ablation results. |
-| `test_quantizer.py` | Self-contained CPU verification suite checking table parity, RHT orthogonality, 0-bit mismatch vs `../reference/s4x_ref_decoder_v1p1.py`, SQNR across all 4 profiles, 256 B `.safetensors` alignment, target-size/Knapsack allocation, and CLI end-to-end export. |
+| `test_quantizer.py` | Self-contained CPU verification suite checking table parity, RHT orthogonality, 0-bit mismatch vs `../reference/s4x_ref_decoder_v1p1.py`, SQNR across all 4 profiles, 256 B `.safetensors` alignment, target-size/Knapsack allocation, CLI end-to-end export, DDFSE `taps=0` bit-identical baseline golden gate, and synthetic Hessian `rel_H_err` monotonicity across `taps=0/16/32/60`. |
+| `bench_ddfse_l00.py` | Standalone Qwen4 L00 DDFSE benchmark (dense + routed experts with existing Hessians) reporting `rel_H_err` and wall-clock seconds for `taps=0/16/32/60`, with a `taps=0` baseline bit-identity check. |
 
 ## Normative Bitrate Profiles
 
@@ -80,6 +81,18 @@ write_aligned_safetensors(
     "out/model.safetensors",
 )
 ```
+
+## DDFSE Intra-Strip LDLQ (Optional Offline Encoder Improvement)
+
+`quantize_linear_weight(..., ddfse_taps=T)` and `encode_strips(..., ddfse_taps=T, intra_feedback=U)`
+add causal block-4 LDLQ error feedback inside each 16x64 trellis strip (between the existing
+64-column strip blocks), with `U = hinv_u[i1:i2, i1:i2]` the upper-triangular Cholesky factor of
+the 64x64 inverse-Hessian block (`H^{-1} = U^T U`). Supported taps are `0` (default, exact legacy
+bit-identical encoding), `16`, `32`, `60` (columns of within-row feedback history). Error history
+is maintained per Viterbi predecessor group `m` (1,024 groups for `K_C=4`, 4,096 for `K_C=2`) and
+reset every 16 trellis steps (row boundary). The S4X-RPQ v1.1 wire format, strip packing and runtime
+decoder are unchanged; only the offline Viterbi choices change. `taps=0` leaves both the C99 CPU
+and CUDA kernels on the original code path bit-for-bit.
 
 ## Verification
 

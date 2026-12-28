@@ -64,6 +64,16 @@ from s4x_exporter import (  # noqa: E402
     write_aligned_safetensors,
 )
 from cli import quantize_checkpoint  # noqa: E402
+from auto_alloc import (  # noqa: E402
+    NORMATIVE_RATES,
+    TensorAllocationItem,
+    build_simple_allocation,
+    evaluate_auto_vs_simple_gate,
+    parse_target_size,
+    save_allocation_plan,
+    solve_knapsack_allocation,
+    tensor_quant_bytes,
+)
 
 
 def _gaussian_matrix(rows: int, cols: int, seed: int) -> list:
@@ -426,6 +436,121 @@ def test_6_cli_end_to_end() -> None:
         )
 
 
+def test_7_auto_alloc_and_target_size() -> None:
+    print("[Test 7] Target-size parser, simple baseline, exact Knapsack DP & CLI mixed-rate export")
+    assert parse_target_size("12.77GiB") == int(round(12.77 * 1024 ** 3))
+    assert parse_target_size("14GB") == 14 * 1000 ** 3
+    assert parse_target_size("512MiB") == 512 * 1024 ** 2
+
+    # Build a synthetic 4-layer MoE problem (dense trunk locked to 4.0, 8 routed expert tensors)
+    items = []
+    for li in range(4):
+        items.append(
+            TensorAllocationItem(
+                name=f"model.layers.{li}.self_attn.q_proj",
+                shape=(128, 128),
+                locked_profile="rpq_4p0",
+                loss_by_rate={"rpq_4p0": 0.001},
+            )
+        )
+        # Make layer 0 and layer 3 much more sensitive than middle layers 1 and 2
+        sens = 5.0 if li in (0, 3) else 0.5
+        items.append(
+            TensorAllocationItem(
+                name=f"model.layers.{li}.mlp.experts.gate_up_proj",
+                shape=(8, 128, 128),
+                loss_by_rate={
+                    "rpq_2p5": sens * 0.040,
+                    "rpq_3p0": sens * 0.015,
+                    "rpq_3p5": sens * 0.006,
+                    "rpq_4p0": sens * 0.002,
+                },
+            )
+        )
+        items.append(
+            TensorAllocationItem(
+                name=f"model.layers.{li}.mlp.experts.down_proj",
+                shape=(8, 128, 64),
+                loss_by_rate={
+                    "rpq_2p5": sens * 0.060,
+                    "rpq_3p0": sens * 0.020,
+                    "rpq_3p5": sens * 0.008,
+                    "rpq_4p0": sens * 0.002,
+                },
+            )
+        )
+
+    # Target budget == exact size of "dense 4.0 + all experts 3.0"
+    baseline_bytes = sum(
+        tensor_quant_bytes(it.shape, "rpq_4p0" if it.role != "routed_expert" else "rpq_3p0")
+        for it in items
+    )
+    simple_alloc, simple_meta = build_simple_allocation(items, baseline_bytes)
+    assert simple_meta["allocated_quant_bytes"] == baseline_bytes
+    for it in items:
+        expected = "rpq_4p0" if it.role != "routed_expert" else "rpq_3p0"
+        assert simple_alloc[it.name] == expected, f"simple baseline mismatch on {it.name}: {simple_alloc[it.name]}"
+
+    auto_alloc, auto_meta = solve_knapsack_allocation(items, baseline_bytes)
+    assert auto_meta["exact_dp"] is True
+    assert auto_meta["allocated_quant_bytes"] <= baseline_bytes
+    # Edge layers 0 & 3 must get higher bitrate than insensitive middle layers 1 & 2
+    assert NORMATIVE_RATES.index(auto_alloc["model.layers.0.mlp.experts.down_proj"]) > NORMATIVE_RATES.index(
+        auto_alloc["model.layers.1.mlp.experts.gate_up_proj"]
+    )
+    simple_loss = sum(it.loss_by_rate[simple_alloc[it.name]] for it in items)
+    assert auto_meta["predicted_loss"] < simple_loss
+
+    gate_pass = evaluate_auto_vs_simple_gate(kl_simple=0.100, kl_auto=0.085, min_gain_pct=10.0)
+    assert gate_pass["auto_beats_gate"] is True and gate_pass["recommended_default"] == "auto"
+    gate_fail = evaluate_auto_vs_simple_gate(kl_simple=0.100, kl_auto=0.095, min_gain_pct=10.0)
+    assert gate_fail["auto_beats_gate"] is False and gate_fail["recommended_default"] == "simple"
+
+    # End-to-end CLI test with explicit mixed-rate allocation plan
+    with tempfile.TemporaryDirectory(prefix="s4x_mixed_e2e_") as tmp:
+        src_dir = Path(tmp) / "mini_hf"
+        dst_dir = Path(tmp) / "mini_mixed"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "config.json").write_text(json.dumps({"model_type": "llama", "hidden_size": 128}), encoding="utf-8")
+        w_q = _gaussian_matrix(128, 128, seed=21)
+        w_o = _gaussian_matrix(128, 128, seed=22)
+        write_aligned_safetensors(
+            {
+                "model.layers.0.self_attn.q_proj.weight": RawTensor.from_f32_list([v for r in w_q for v in r], (128, 128)),
+                "model.layers.0.self_attn.o_proj.weight": RawTensor.from_f32_list([v for r in w_o for v in r], (128, 128)),
+            },
+            src_dir / "model.safetensors",
+            align_bytes=256,
+        )
+        plan_path = save_allocation_plan(
+            Path(tmp) / "plan.json",
+            {
+                "model.layers.0.self_attn.q_proj": "rpq_2p5",
+                "model.layers.0.self_attn.o_proj": "rpq_4p0",
+            },
+            metadata={"strategy": "auto_knapsack"},
+        )
+        quantize_checkpoint(
+            model_arg=str(src_dir),
+            output_dir=str(dst_dir),
+            allocation_plan=str(plan_path),
+            device="cpu",
+            n_starts=1,
+            quiet=True,
+        )
+        manifest = json.loads((dst_dir / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert manifest["layers"]["model.layers.0.self_attn.q_proj"]["profile"] == "rpq_2p5"
+        assert manifest["layers"]["model.layers.0.self_attn.q_proj"]["strip_bytes"] == 320
+        assert manifest["layers"]["model.layers.0.self_attn.o_proj"]["profile"] == "rpq_4p0"
+        assert manifest["layers"]["model.layers.0.self_attn.o_proj"]["strip_bytes"] == 512
+        verify_aligned_safetensors(dst_dir / "model.safetensors", align_bytes=256)
+
+    print(
+        f"  PASS auto_alloc | simple_loss={simple_loss:.4f} -> auto_loss={auto_meta['predicted_loss']:.4f} | "
+        f"CLI mixed-rate manifest & 256 B alignment OK"
+    )
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -434,7 +559,8 @@ def main() -> int:
     test_4_embedding_int8_per_row()
     test_5_aligned_safetensors_writer()
     test_6_cli_end_to_end()
-    print("=== ALL 6 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_7_auto_alloc_and_target_size()
+    print("=== ALL 7 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

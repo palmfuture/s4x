@@ -1,0 +1,73 @@
+{
+  "schema": "s4x-quant-recipe-v1",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "architecture": {
+    "num_layers": 40,
+    "gdn_layers": 30,
+    "qsa_layers": 10,
+    "num_routed_experts": 256,
+    "top_k": 8,
+    "moe_intermediate_size": 512,
+    "shared_expert_intermediate_size": 512,
+    "hyper_connection_streams": 4
+  },
+  "format": "s4x-rpq-v1.1",
+  "act_mode": "a8_b128",
+  "n_starts": 2,
+  "calibrated_units": {
+    "rpq_2p5": {"unit": 0.03942000, "gauss_sqnr_db": 14.4190},
+    "rpq_3p0": {"unit": 0.03772000, "gauss_sqnr_db": 17.5440},
+    "rpq_3p5": {"unit": 0.04074793, "gauss_sqnr_db": 20.3670},
+    "rpq_4p0": {"unit": 0.03901970, "gauss_sqnr_db": 23.5502}
+  },
+  "preserved_bf16": [
+    "lm_head.weight",
+    "model.language_model.hyper_connection_mixer.*",
+    "*.attn_hyper_connection.*",
+    "*.mlp_hyper_connection.*",
+    "*.mlp.gate.weight",
+    "*.mlp.shared_expert_gate.weight",
+    "*.self_attn.indexer.*",
+    "*.linear_attn.conv1d.*",
+    "*.linear_attn.A_log",
+    "*.linear_attn.dt_bias",
+    "*.linear_attn.in_proj_a.weight",
+    "*.linear_attn.in_proj_b.weight",
+    "*.ple.*",
+    "model.visual.*",
+    "mtp.*"
+  ],
+  "embed_tokens": {
+    "mode": "int8_per_row",
+    "verified_sqnr_db": 40.55
+  },
+  "profiles": {
+    "uniform_4p0": {
+      "dense_trunk": "rpq_4p0",
+      "dense_trunk_mode": "hessian_ldlq_block64",
+      "routed_experts": "rpq_4p0",
+      "routed_experts_mode": "two_sided_rht_no_hessian",
+      "layers_40_bytes": 17735235520,
+      "layers_40_gib": 16.5172,
+      "eval_klset_80189": {"mean_kl": 0.0714, "top1_agree_pct": 93.36}
+    },
+    "target_12p77gib_default_simple": {
+      "strategy": "simple",
+      "dense_trunk": "rpq_4p0",
+      "dense_trunk_mode": "hessian_ldlq_block64",
+      "routed_experts": "rpq_3p0",
+      "routed_experts_mode": "two_sided_rht_no_hessian",
+      "layers_40_bytes": 13708703680,
+      "layers_40_gib": 12.7672,
+      "eval_klset_80189": {"mean_kl": 0.1395, "top1_agree_pct": 90.79}
+    }
+  },
+  "allocation_default_decision": {
+    "gate_rule": "auto_knapsack becomes default only if real KL reduction >= 10.0% vs simple baseline at equal byte size",
+    "equal_size_bytes": 13708703680,
+    "kl_simple": 0.1395,
+    "kl_auto_noise_injection": 0.1606,
+    "relative_kl_reduction_pct": -15.1254,
+    "selected_default": "simple"
+  }
+}

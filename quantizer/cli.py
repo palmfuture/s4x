@@ -58,6 +58,12 @@ from s4x_exporter import (  # noqa: E402
     write_manifest,
     write_sharded_aligned_safetensors,
 )
+from auto_alloc import (  # noqa: E402
+    TensorAllocationItem,
+    build_simple_allocation,
+    load_allocation_plan,
+    parse_target_size,
+)
 
 EMBED_PATTERNS = (
     "embed_tokens",
@@ -218,6 +224,8 @@ def quantize_checkpoint(
     apply_rht: bool = True,
     max_shard_gb: float = 4.5,
     skip_modules: Optional[List[str]] = None,
+    target_size: Optional[str] = None,
+    allocation_plan: Optional[str] = None,
     quiet: bool = False,
 ) -> Dict[str, Any]:
     """Quantize a HuggingFace Transformer checkpoint layer-by-layer into 256 B-aligned S4X-RPQ v1.1."""
@@ -232,6 +240,35 @@ def quantize_checkpoint(
     use_torch = torch is not None
     rht = TwoSidedRHT(device=resolved_device)
 
+    all_items = _iter_checkpoint_tensors(model_dir, use_torch=use_torch)
+
+    # Optional per-tensor mixed-rate allocation across the 4 normative profiles
+    per_tensor_profiles: Dict[str, str] = {}
+    alloc_meta: Optional[Dict[str, Any]] = None
+    if allocation_plan is not None:
+        per_tensor_profiles, alloc_meta = load_allocation_plan(allocation_plan)
+    elif target_size is not None:
+        target_bytes = parse_target_size(target_size)
+        alloc_items: List[TensorAllocationItem] = []
+        fixed_bytes = 0
+        for name, tensor in all_items:
+            shape = tuple(int(d) for d in tensor.shape)
+            if _is_eligible_linear_weight(name, shape, apply_rht=apply_rht, skip_patterns=skip_list):
+                alloc_items.append(TensorAllocationItem(name=name[:-7], shape=shape))
+            elif _is_embed_weight(name) and embed_dtype == "int8_per_row" and len(shape) == 2 and not _is_skipped(name, skip_list):
+                fixed_bytes += shape[0] * shape[1] + shape[0] * 4
+            else:
+                if use_torch and isinstance(tensor, torch.Tensor):
+                    fixed_bytes += tensor.numel() * tensor.element_size()
+                elif isinstance(tensor, RawTensor):
+                    fixed_bytes += tensor.nbytes
+                else:
+                    fixed_bytes += int(getattr(tensor, "nbytes", 0))
+        quant_budget = max(0, target_bytes - fixed_bytes)
+        per_tensor_profiles, alloc_meta = build_simple_allocation(alloc_items, quant_budget)
+        alloc_meta["target_total_bytes"] = int(target_bytes)
+        alloc_meta["fixed_non_quant_bytes"] = int(fixed_bytes)
+
     export_tensors: Dict[str, Any] = {}
     layers_meta: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     embed_meta: Dict[str, Dict[str, Any]] = {}
@@ -240,7 +277,7 @@ def quantize_checkpoint(
     n_embed = 0
     n_kept = 0
 
-    for name, tensor in _iter_checkpoint_tensors(model_dir, use_torch=use_torch):
+    for name, tensor in all_items:
         if use_torch and isinstance(tensor, torch.Tensor):
             shape = tuple(int(d) for d in tensor.shape)
         elif isinstance(tensor, RawTensor):
@@ -250,11 +287,12 @@ def quantize_checkpoint(
 
         if _is_eligible_linear_weight(name, shape, apply_rht=apply_rht, skip_patterns=skip_list):
             prefix = name[:-7]
+            layer_prof = get_profile(per_tensor_profiles.get(prefix, per_tensor_profiles.get(name, prof.name)))
             if use_torch and isinstance(tensor, torch.Tensor):
                 w_dev = tensor.to(device=resolved_device, dtype=torch.float32)
                 res = quantize_linear_weight(
                     w_dev,
-                    profile=prof,
+                    profile=layer_prof,
                     rht=rht,
                     n_starts=n_starts,
                     apply_rht=apply_rht,
@@ -266,7 +304,7 @@ def quantize_checkpoint(
                 mat = raw_tensor_to_f32_2d(tensor) if isinstance(tensor, RawTensor) else tensor
                 res = quantize_linear_weight(
                     mat,
-                    profile=prof,
+                    profile=layer_prof,
                     rht=rht,
                     n_starts=n_starts,
                     apply_rht=apply_rht,
@@ -275,13 +313,13 @@ def quantize_checkpoint(
                 export_tensors[f"{prefix}.q_data"] = RawTensor.from_u8_bytes(res["q_data"], res["q_data_shape"])
                 export_tensors[f"{prefix}.s_row_eff"] = RawTensor.from_f32_list(res["s_row_eff"], (shape[0],))
 
-            layers_meta[prefix] = build_layer_manifest_entry(prefix, shape, prof)
+            layers_meta[prefix] = build_layer_manifest_entry(prefix, shape, layer_prof)
             sqnr_values.append(res["sqnr_db"])
             n_linear += 1
             if not quiet:
                 print(
                     f"  [linear] {prefix:48s} shape={str(list(shape)):14s} "
-                    f"profile={prof.name} sqnr={res['sqnr_db']:.2f} dB"
+                    f"profile={layer_prof.name} sqnr={res['sqnr_db']:.2f} dB"
                 )
         elif _is_embed_weight(name) and embed_dtype == "int8_per_row" and len(shape) == 2 and not _is_skipped(name, skip_list):
             prefix = name[:-7]
@@ -312,6 +350,8 @@ def quantize_checkpoint(
     extra_manifest: Dict[str, Any] = {}
     if embed_meta:
         extra_manifest["embeddings"] = embed_meta
+    if alloc_meta:
+        extra_manifest["allocation"] = alloc_meta
     manifest = build_manifest(
         layers=layers_meta,
         profile=prof,
@@ -416,6 +456,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="",
         help="Comma-separated substring patterns of module names to keep unquantized.",
     )
+    parser.add_argument(
+        "--target-size",
+        default=None,
+        help="Optional target checkpoint weight size (e.g. '12.77GiB', '14GB') for mixed-rate allocation across the 4 normative profiles.",
+    )
+    parser.add_argument(
+        "--allocation-plan",
+        default=None,
+        help="Optional JSON allocation plan mapping tensor prefixes to normative profiles (rpq_2p5..rpq_4p0).",
+    )
     return parser
 
 
@@ -435,6 +485,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         apply_rht=not args.no_rht,
         max_shard_gb=args.max_shard_gb,
         skip_modules=skip_list,
+        target_size=args.target_size,
+        allocation_plan=args.allocation_plan,
     )
     return 0
 

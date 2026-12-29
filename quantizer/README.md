@@ -9,7 +9,8 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 | `s4x_trellis_encoder.py` | Standalone Viterbi trellis encoder (`V = 4`, `L = 14`, `H1` hash), exact symmetric `int8` quantile tables (`256 B` / `1,024 B`), two-sided `RHT-128` (`xorshift32` seeds `u128=20261226`, `v128=20261227`), and `16x64` strip packing across all 4 profiles. Supports bit-exact fast CUDA (`bf_lut` double-buffering, `float4` warp-cooperative reductions, `__stcs` backpointers, dynamic `smem_mode` for `sm_86`/`sm_121` 99 KiB SMEM, batched `preinvert_block64_diag`), fast C99 CPU (`ctypes`), and pure-Python fallback. |
 | `s4x_exporter.py` | Strict `256 B`-aligned `.safetensors` writer (`__s4x_align_pad_*` + header alignment padding), verifier, sharder, `s4x_manifest.json` generator, per-row symmetric `INT8` embedding quantizer (`weight_i8` + `scale_f32`), and `config.json` updater. |
 | `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI (supports `--target-size` and `--allocation-plan`). |
-| `auto_alloc.py` | Target-size parser, zero-profiling default mixed-rate allocator (`dense rpq_4p0` + uniform/adjacent `routed_experts`), optional exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |
+| `auto_alloc.py` | Target-size parser, S4X Standard (A+) pure-v1.1 adjacent-tier monotonic allocator (`build_aplus_allocation`: Dense+MTP locked at `rpq_4p0`, `0x rht_i8`, adjacent `+0.5 bpw` expert upgrades `down_proj`-first), simple baseline, exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |
+| `routed_hessian.py` | Clean-room S4X Standard (A+) damped Routed-Expert Per-Expert Hessian LDLQ (`damp=0.3`, `>=4*K` shrinkage blending, FP64 block-RHT rotation, vectorized Block-64 LDLQ with `preinvert_block64_diag`, and `-1.0 dB` SQNR guardrail). |
 | `recipes/qwen4_35b_a3b.json` | Verified quantization recipe for `Qwen/Qwen4-35B-A3B` with calibrated units, preserved BF16 tensors, and `80,189`-position KL ablation results. |
 | `test_quantizer.py` | Self-contained CPU verification suite checking table parity, RHT orthogonality, 0-bit mismatch vs `../reference/s4x_ref_decoder_v1p1.py`, SQNR across all 4 profiles, 256 B `.safetensors` alignment, target-size/Knapsack allocation, CLI end-to-end export, DDFSE `taps=0` bit-identical baseline golden gate, and synthetic Hessian `rel_H_err` monotonicity across `taps=0/16/32/60`. |
 | `bench_ddfse_l00.py` | Standalone Qwen4 L00 DDFSE benchmark (dense + routed experts with existing Hessians) reporting `rel_H_err` and wall-clock seconds for `taps=0/16/32/60`, with a `taps=0` baseline bit-identity check. |
@@ -51,11 +52,13 @@ Key options:
 
 Measured end-to-end against BF16 on `klset.json` (`243` prompts, `80,189` assistant positions, `benchmarks/data/qwen4_35b_a3b_kl_80k_alloc_ablation.json`) at exact equal 40-layer byte size (`13,708,703,680 B` = `12.767 GiB`):
 
-| Strategy | 40L Size | Mean KL (all `80,189`) | Top-1 Agree | Outcome vs `>=10%` Gate |
+| Strategy | Size | Mean KL (all `80,189`) | Top-1 Agree | Outcome |
 |---|---:|---:|---:|---|
-| **Simple default (`dense 4.0 + experts 3.0`)** | `12.767 GiB` | **`0.1395`** | **`90.79%`** | **Default (winner across all 18 categories)** |
-| Noise-injection Knapsack (`2.5/3.0/3.5/4.0`) | `12.767 GiB` | `0.1606` | `90.11%` | `-15.13%` (worse; opt-in only) |
-| Uniform `4.0 bpw` (reference) | `16.517 GiB` | `0.0714` | `93.36%` | Reference (`+3.75 GiB`) |
+| **S4X Standard (A+) Routed-H `d=0.3` + adjacent `3.0/3.5` (`0x rht_i8`, `0x 2.5`)** | `12.973 GiB` total | **`0.1204`** *(vs floor)* / **`0.1225`** *(vs BF16)* | **`91.58%`** / **`91.53%`** | **Locked S4X Standard (A+)** |
+| Routed-H `d=0.3` uniform `3.0` (`base3eq`) | `12.97 GiB` total | `0.1334` *(vs floor)* / `0.1355` *(vs BF16)* | `91.25%` / `91.16%` | Routed-H uniform baseline |
+| Simple no-Hessian (`dense 4.0 + experts 3.0`) | `12.767 GiB` (40L) | `0.1395` | `90.79%` | Zero-profiling baseline |
+| Noise-injection Knapsack (`2.5/3.0/3.5/4.0`) | `12.767 GiB` (40L) | `0.1606` | `90.11%` | `-15.13%` (worse; opt-in only) |
+| Uniform `4.0 bpw` (reference) | `16.517 GiB` (40L) | `0.0714` | `93.36%` | Reference (`+3.75 GiB`) |
 
 The CLI outputs:
 - `256 B`-aligned `model.safetensors` (or sharded `model-00001-of-NNNNN.safetensors` + `model.safetensors.index.json`)

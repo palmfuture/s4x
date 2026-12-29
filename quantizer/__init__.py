@@ -31,6 +31,7 @@ from .auto_alloc import (
     DEFAULT_GAUSS_SQNR_DB,
     NORMATIVE_RATES,
     TensorAllocationItem,
+    build_aplus_allocation,
     build_simple_allocation,
     classify_tensor_role,
     evaluate_auto_vs_simple_gate,
@@ -40,6 +41,13 @@ from .auto_alloc import (
     save_allocation_plan,
     solve_knapsack_allocation,
     tensor_quant_bytes,
+)
+from .routed_hessian import (
+    blend_routed_expert_hessian,
+    build_damped_hinv_upper,
+    quantize_routed_experts_ldlq,
+    rotate_3d_batch,
+    rotate_hessian_f64,
 )
 
 __all__ = [
@@ -67,6 +75,7 @@ __all__ = [
     "DEFAULT_GAUSS_SQNR_DB",
     "NORMATIVE_RATES",
     "TensorAllocationItem",
+    "build_aplus_allocation",
     "build_simple_allocation",
     "classify_tensor_role",
     "evaluate_auto_vs_simple_gate",
@@ -76,4 +85,9 @@ __all__ = [
     "save_allocation_plan",
     "solve_knapsack_allocation",
     "tensor_quant_bytes",
+    "blend_routed_expert_hessian",
+    "build_damped_hinv_upper",
+    "quantize_routed_experts_ldlq",
+    "rotate_3d_batch",
+    "rotate_hessian_f64",
 ]

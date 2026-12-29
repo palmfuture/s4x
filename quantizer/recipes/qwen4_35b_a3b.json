@@ -1,5 +1,6 @@
 {
   "schema": "s4x-quant-recipe-v1",
+  "standard": "s4x-standard-a-plus-v1p1",
   "model": "Qwen/Qwen4-35B-A3B",
   "architecture": {
     "num_layers": 40,
@@ -14,6 +15,13 @@
   "format": "s4x-rpq-v1.1",
   "act_mode": "a8_b128",
   "n_starts": 2,
+  "routed_hessian_standard": {
+    "damp": 0.3,
+    "fallback_damp": 1.0,
+    "sqnr_drop_limit_db": -1.0,
+    "min_tokens_per_expert_rule": ">= 4 * K (shrinkage blend with shared Hessian below tau)",
+    "calib_tokens": 524288
+  },
   "calibrated_units": {
     "rpq_2p5": {"unit": 0.03942000, "gauss_sqnr_db": 14.4190},
     "rpq_3p0": {"unit": 0.03772000, "gauss_sqnr_db": 17.5440},
@@ -51,6 +59,28 @@
       "layers_40_gib": 16.5172,
       "eval_klset_80189": {"mean_kl": 0.0714, "top1_agree_pct": 93.36}
     },
+    "s4x_standard_aplus_12p97gib": {
+      "strategy": "s4x_standard_aplus",
+      "dense_trunk": "rpq_4p0",
+      "dense_trunk_mode": "hessian_ldlq_block64",
+      "mtp_profile": "rpq_4p0",
+      "rht_i8_count": 0,
+      "routed_experts": "adjacent_monotonic_3p0_3p5",
+      "routed_experts_mode": "routed_hessian_ldlq_d0p3",
+      "total_model_gib": 12.973,
+      "eval_klset_80189_vs_floor": {"mean_kl": 0.1204, "top1_agree_pct": 91.58},
+      "eval_klset_80189_vs_bf16_ref": {"mean_kl": 0.1225, "top1_agree_pct": 91.53}
+    },
+    "routed_h_base3eq_12p97gib": {
+      "strategy": "simple_routed_h",
+      "dense_trunk": "rpq_4p0",
+      "dense_trunk_mode": "hessian_ldlq_block64",
+      "routed_experts": "rpq_3p0",
+      "routed_experts_mode": "routed_hessian_ldlq_d0p3",
+      "total_model_gib": 12.97,
+      "eval_klset_80189_vs_floor": {"mean_kl": 0.1334, "top1_agree_pct": 91.25},
+      "eval_klset_80189_vs_bf16_ref": {"mean_kl": 0.1355, "top1_agree_pct": 91.16}
+    },
     "target_12p77gib_default_simple": {
       "strategy": "simple",
       "dense_trunk": "rpq_4p0",
@@ -68,6 +98,7 @@
     "kl_simple": 0.1395,
     "kl_auto_noise_injection": 0.1606,
     "relative_kl_reduction_pct": -15.1254,
-    "selected_default": "simple"
+    "selected_default": "s4x_standard_aplus",
+    "aplus_equal_size_note": "S4X Standard (A+) with Routed-H LDLQ (damp=0.3) and adjacent-tier monotonic 3.0/3.5 experts (0x rht_i8, 0x 2.5) reduces 80k KL from 0.1334 -> 0.1204 vs floor (-9.75%) and 0.1355 -> 0.1225 vs BF16 Ref (-9.59%) at equal 12.97 GiB total size."
   }
 }

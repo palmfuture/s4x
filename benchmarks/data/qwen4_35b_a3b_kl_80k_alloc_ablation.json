@@ -94,6 +94,46 @@
       "json": {"n": 177, "mean_kl": 0.0593, "top1_pct": 97.18},
       "think": {"n": 24362, "mean_kl": 0.1908, "top1_pct": 88.86},
       "nothink": {"n": 55827, "mean_kl": 0.1474, "top1_pct": 90.65}
+    },
+    "s4x_routed_h_base3eq_12p97gib": {
+      "label": "S4X-RPQ Routed-H LDLQ (damp=0.3) Uniform 3.0 Experts (12.97 GiB total, vs BF16 Ref)",
+      "total_model_gib": 12.97,
+      "routed_experts_mode": "routed_hessian_ldlq_d0p3",
+      "all_vs_floor": {"n": 80189, "mean_kl": 0.1334, "top1_pct": 91.25},
+      "all": {"n": 80189, "mean_kl": 0.1355, "top1_pct": 91.16},
+      "en": {"n": 6801, "mean_kl": 0.2051, "top1_pct": 87.71},
+      "tech_th": {"n": 16054, "mean_kl": 0.1011, "top1_pct": 91.74},
+      "sci_th": {"n": 7710, "mean_kl": 0.0847, "top1_pct": 93.14},
+      "bi_th": {"n": 4219, "mean_kl": 0.1117, "top1_pct": 91.80},
+      "en_th": {"n": 3363, "mean_kl": 0.1495, "top1_pct": 89.38},
+      "think_th": {"n": 2510, "mean_kl": 0.0932, "top1_pct": 92.95},
+      "code": {"n": 6471, "mean_kl": 0.0423, "top1_pct": 95.50},
+      "code_th": {"n": 7900, "mean_kl": 0.0588, "top1_pct": 94.82},
+      "math": {"n": 1939, "mean_kl": 0.0324, "top1_pct": 96.96},
+      "tool": {"n": 1090, "mean_kl": 0.0369, "top1_pct": 97.80},
+      "json": {"n": 177, "mean_kl": 0.0341, "top1_pct": 98.31},
+      "think": {"n": 24362, "mean_kl": 0.1584, "top1_pct": 89.91},
+      "nothink": {"n": 55827, "mean_kl": 0.1255, "top1_pct": 91.70}
+    },
+    "s4x_aplus_routed_h_12p97gib": {
+      "label": "S4X Standard (A+) Pure v1.1 (0x rht_i8, 0x 2.5, Dense 4.0 + Adjacent 3.0/3.5 Routed-H d=0.3, 12.973 GiB)",
+      "total_model_gib": 12.973,
+      "routed_experts_mode": "routed_hessian_ldlq_d0p3",
+      "all_vs_floor": {"n": 80189, "mean_kl": 0.1204, "top1_pct": 91.58},
+      "all": {"n": 80189, "mean_kl": 0.1225, "top1_pct": 91.53},
+      "en": {"n": 6801, "mean_kl": 0.1832, "top1_pct": 87.97},
+      "tech_th": {"n": 16054, "mean_kl": 0.0952, "top1_pct": 92.18},
+      "sci_th": {"n": 7710, "mean_kl": 0.0788, "top1_pct": 93.80},
+      "bi_th": {"n": 4219, "mean_kl": 0.1081, "top1_pct": 92.25},
+      "en_th": {"n": 3363, "mean_kl": 0.1532, "top1_pct": 89.27},
+      "think_th": {"n": 2510, "mean_kl": 0.0887, "top1_pct": 92.79},
+      "code": {"n": 6471, "mean_kl": 0.0377, "top1_pct": 96.03},
+      "code_th": {"n": 7900, "mean_kl": 0.0555, "top1_pct": 94.47},
+      "math": {"n": 1939, "mean_kl": 0.0271, "top1_pct": 96.80},
+      "tool": {"n": 1090, "mean_kl": 0.0309, "top1_pct": 97.52},
+      "json": {"n": 177, "mean_kl": 0.0542, "top1_pct": 97.74},
+      "think": {"n": 24362, "mean_kl": 0.1472, "top1_pct": 90.33},
+      "nothink": {"n": 55827, "mean_kl": 0.1118, "top1_pct": 92.06}
     }
   }
 }

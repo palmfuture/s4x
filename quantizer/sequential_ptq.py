@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# Copyright 2026 S4X-RPQ Authors
+# SPDX-License-Identifier: Apache-2.0
+"""
+S4X Dense ASR Standard: Layer-by-Layer Sequential X_q PTQ & Optional QEP.
+
+Implements exact sequential error propagation for dense encoder/ASR/Transformer models
+in pure S4X-RPQ v1.1 wire format (0x rht_i8):
+  1. Accumulates rotated input Hessian ``H = (1/N) sum (X_q U)^T (X_q U)`` in FP64
+     using actual quantized activations ``X_q`` propagated from preceding quantized layers
+     (with non-quantized weights simulated in BF16 when desired).
+  2. Optionally accumulates cross-covariance ``G = (1/N) sum ((X_fp - X_q) U)^T (X_q U)``
+     for QEP target correction (default ``qep_alpha = 0.0``, pure Sequential ``X_q``).
+  3. Computes FP64 damped Cholesky inverse upper factor ``Hinv_u`` (default ``damp_pct = 0.05``
+     locked for Dense ASR).
+  4. Quantizes each ``nn.Linear`` via ``quantize_linear_weight(..., n_starts=4, calibrate=True)``,
+     dequantizes back to ``W_deq = V Q_rot U^T`` in-place so all downstream layers observe
+     real quantized activations ``X_q``, and reports exact rotated-space ``rel_H_err`` and SQNR.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
+
+try:
+    import torch
+except ImportError:  # pragma: no cover
+    torch = None  # type: ignore
+
+try:
+    from .s4x_trellis_encoder import (
+        ProfileSpec,
+        TwoSidedRHT,
+        get_profile,
+        quantize_linear_weight,
+    )
+except ImportError:
+    from s4x_trellis_encoder import (  # type: ignore
+        ProfileSpec,
+        TwoSidedRHT,
+        get_profile,
+        quantize_linear_weight,
+    )
+
+
+def _require_torch() -> None:
+    if torch is None:
+        raise RuntimeError("quantizer.sequential_ptq requires PyTorch")
+
+
+def _rht_in(x: Any, rht: TwoSidedRHT, inverse: bool = False) -> Any:
+    """Apply input-side block RHT ``x U`` (or ``x U^T`` when ``inverse=True``) along last dim."""
+    K = int(x.shape[-1])
+    bs = rht._select_block_size(K)
+    U = rht._get_torch_mat("u128" if bs == 128 else "u64", x.device)
+    mat = U.t() if inverse else U
+    return (x.reshape(-1, bs) @ mat).reshape_as(x)
+
+
+def _rht_out(w: Any, rht: TwoSidedRHT, inverse: bool = False) -> Any:
+    """Apply output-side block RHT ``V^T w`` (or ``V w`` when ``inverse=True``) along dim 0 of 2D ``[N, K]``."""
+    N, K = int(w.shape[0]), int(w.shape[1])
+    bs = rht._select_block_size(N)
+    V = rht._get_torch_mat("v128" if bs == 128 else "v64", w.device)
+    mat = V.t() if inverse else V
+    return (w.t().contiguous().reshape(-1, bs) @ mat).reshape(K, N).t().contiguous()
+
+
+def dequantize_rotated_weight(q_rot: Any, rht: TwoSidedRHT) -> Any:
+    """Invert two-sided RHT: ``W_deq = V Q_rot U^T`` for 2D ``[N, K]``."""
+    _require_torch()
+    return _rht_in(_rht_out(q_rot.to(torch.float32), rht, inverse=True), rht, inverse=True).contiguous()
+
+
+def accumulate_rotated_hessian(
+    xs_q: Sequence[Any],
+    rht: TwoSidedRHT,
+    xs_fp: Optional[Sequence[Any]] = None,
+    device: Any = None,
+) -> Tuple[Any, Optional[Any]]:
+    """
+    Accumulate normalized FP64 rotated Hessian ``H_rot`` (and optional QEP cross-term ``G_rot``)
+    across a sequence of calibration activation tensors ``[..., K]``.
+    """
+    _require_torch()
+    if not xs_q:
+        raise ValueError("xs_q must contain at least one activation tensor")
+    dev = device if device is not None else xs_q[0].device
+    K = int(xs_q[0].shape[-1])
+    H_acc = torch.zeros((K, K), device=dev, dtype=torch.float64)
+    G_acc = torch.zeros((K, K), device=dev, dtype=torch.float64) if xs_fp is not None else None
+    n_tok = 0
+
+    for i, xq_raw in enumerate(xs_q):
+        xq = xq_raw.to(device=dev, dtype=torch.float32).reshape(-1, K)
+        if xq.shape[0] == 0:
+            continue
+        xqr = _rht_in(xq, rht, inverse=False)
+        H_acc.add_((xqr.t() @ xqr).to(torch.float64))
+        if xs_fp is not None and G_acc is not None:
+            xfp = xs_fp[i].to(device=dev, dtype=torch.float32).reshape(-1, K)
+            if xfp.shape == xq.shape:
+                dxr = _rht_in(xfp - xq, rht, inverse=False)
+                G_acc.add_((dxr.t() @ xqr).to(torch.float64))
+        n_tok += int(xq.shape[0])
+
+    denom = max(1, n_tok)
+    H = (H_acc / float(denom)).to(torch.float32)
+    G = (G_acc / float(denom)).to(torch.float64) if G_acc is not None else None
+    return H, G
+
+
+def compute_damped_hinv_upper_f64(
+    h_rot: Any,
+    damp_pct: float = 0.05,
+) -> Tuple[Any, Any]:
+    """
+    Compute upper-triangular Cholesky factor ``Hinv_u`` of ``(H_rot + lam * I)^{-1}`` in FP64.
+
+    Returns ``(Hinv_u_f32, dead_cols_bool)``.
+    """
+    _require_torch()
+    K = int(h_rot.shape[0])
+    H64 = 0.5 * (h_rot.to(torch.float64) + h_rot.to(torch.float64).t())
+    diag = torch.diagonal(H64)
+    dead = diag <= 0.0
+    if bool(dead.any()):
+        H64 = H64.clone()
+        H64[dead, dead] = 1.0
+    mean_diag = float(torch.diagonal(H64).mean().clamp(min=1e-6).item())
+
+    damp = max(float(damp_pct), 1e-4)
+    for mult in (1.0, 4.0, 16.0, 64.0, 256.0):
+        H_d = H64.clone()
+        H_d.diagonal().add_(damp * mult * mean_diag)
+        try:
+            L = torch.linalg.cholesky(H_d)
+            H_inv = torch.cholesky_inverse(L)
+            Hinv_u = torch.linalg.cholesky(H_inv, upper=True).to(torch.float32).contiguous()
+            return Hinv_u, dead.contiguous()
+        except Exception:
+            continue
+    raise RuntimeError(f"FP64 Cholesky failed for K={K} starting at damp_pct={damp_pct}")
+
+
+def apply_qep_correction(
+    w: Any,
+    h_rot: Any,
+    g_rot: Any,
+    rht: TwoSidedRHT,
+    alpha: float = 0.5,
+    qep_damp: float = 0.15,
+    max_rel_delta: float = 0.15,
+) -> Tuple[Any, float]:
+    """Compute QEP target weight ``W* = W + alpha * ((W U) G (H + lam I)^{-1}) U^T`` with norm clamp."""
+    _require_torch()
+    H64 = 0.5 * (h_rot.to(torch.float64) + h_rot.to(torch.float64).t())
+    mean_diag = float(torch.diagonal(H64).mean().clamp(min=1e-6).item())
+    H64 = H64.clone()
+    H64.diagonal().add_(float(qep_damp) * mean_diag)
+    L = torch.linalg.cholesky(H64)
+    M = torch.cholesky_solve(g_rot.to(torch.float64).t(), L).t()
+    w_rot_in = _rht_in(w.to(torch.float32), rht, inverse=False).to(torch.float64)
+    delta = _rht_in((w_rot_in @ M).to(torch.float32), rht, inverse=True)
+    rel_delta = float((delta.norm() / w.to(torch.float32).norm().clamp(min=1e-8)).item())
+    eff_alpha = float(alpha)
+    if rel_delta * eff_alpha > float(max_rel_delta):
+        eff_alpha = float(max_rel_delta) / max(rel_delta, 1e-8)
+    return (w.to(torch.float32) + eff_alpha * delta).contiguous(), float(rel_delta * eff_alpha)
+
+
+def quantize_linear_sequential_xq(
+    mod: Any,
+    xs_q: Sequence[Any],
+    rht: Optional[TwoSidedRHT] = None,
+    profile: Union[str, ProfileSpec] = "rpq_4p0",
+    damp_pct: float = 0.05,
+    n_starts: int = 4,
+    calibrate: bool = True,
+    unit: Optional[float] = None,
+    xs_fp: Optional[Sequence[Any]] = None,
+    qep_alpha: float = 0.0,
+    qep_damp: float = 0.15,
+    inplace_dequant: bool = True,
+) -> Dict[str, Any]:
+    """
+    Quantize a single ``nn.Linear`` layer in-place using Sequential ``X_q`` PTQ.
+
+    Defaults match the locked S4X Dense ASR Standard (``seq_fleurs_xq``):
+      - ``profile="rpq_4p0"``
+      - ``damp_pct=0.05``
+      - ``n_starts=4``
+      - ``calibrate=True`` (per-layer optimal unit)
+      - ``qep_alpha=0.0`` (pure Sequential ``X_q``)
+    """
+    _require_torch()
+    prof = get_profile(profile)
+    dev = mod.weight.device
+    rot = rht if rht is not None else TwoSidedRHT(device=dev)
+
+    w_orig = mod.weight.data.to(device=dev, dtype=torch.float32).clone()
+    H_rot, G_rot = accumulate_rotated_hessian(
+        xs_q, rot, xs_fp=(xs_fp if qep_alpha > 0.0 else None), device=dev
+    )
+    Hinv_u, dead = compute_damped_hinv_upper_f64(H_rot, damp_pct=damp_pct)
+
+    w_target = w_orig
+    qep_rel = 0.0
+    if qep_alpha > 0.0 and G_rot is not None:
+        w_target, qep_rel = apply_qep_correction(
+            w_orig, H_rot, G_rot, rot, alpha=qep_alpha, qep_damp=qep_damp
+        )
+
+    res = quantize_linear_weight(
+        w_target,
+        profile=prof,
+        rht=rot,
+        unit=unit,
+        n_starts=n_starts,
+        apply_rht=True,
+        hinv_u=Hinv_u,
+        dead_cols=dead,
+        calibrate=calibrate,
+    )
+
+    q_rot_dev = res["q_rot"].to(device=dev, dtype=torch.float32)
+    w_rot_orig = rot.rotate_weight(w_orig)
+    dW = w_rot_orig - q_rot_dev
+    num = float(((dW @ H_rot) * dW).sum().item())
+    den = float(((w_rot_orig @ H_rot) * w_rot_orig).sum().item()) + 1e-12
+    rel_h_err = num / den
+
+    if inplace_dequant:
+        w_deq = dequantize_rotated_weight(q_rot_dev, rot)
+        mod.weight.data.copy_(w_deq.to(dtype=mod.weight.dtype))
+
+    res["rel_h_err"] = float(rel_h_err)
+    res["qep_rel_delta"] = float(qep_rel)
+    return res

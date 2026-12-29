@@ -1,0 +1,97 @@
+{
+  "schema": "s4x-quant-recipe-v1",
+  "standard": "s4x-dense-asr-seq-xq-v1p1",
+  "model": "paxalabs/paxa-poopeyasr-50m",
+  "published_checkpoint": "palmfuture/paxa-poopeyasr-50m-S4X-RPQ-v1.1-4.0bpw",
+  "architecture": {
+    "family": "dense_conformer_ctc_asr",
+    "quantized_linear_layers": 83,
+    "quantized_params": 48496640,
+    "total_params": 50531787
+  },
+  "format": "s4x-rpq-v1.1",
+  "default_profile": "rpq_4p0",
+  "rht_i8_count": 0,
+  "act_mode": "a8_tok",
+  "non_quantized_dtype": "bfloat16",
+  "ignored_layers": [
+    "ch",
+    "cut.l1",
+    "cut.l2",
+    "cut.l3",
+    "dur",
+    "q"
+  ],
+  "recipe": {
+    "name": "seq_fleurs_xq",
+    "mode": "seq",
+    "calibration": "FLEURS dev (192 clips: 128 th_th + 64 en_us)",
+    "damp_pct": 0.05,
+    "n_starts": 4,
+    "per_layer_unit": true,
+    "qep_alpha": 0.0,
+    "simulate_bf16_non_quantized": true
+  },
+  "fidelity": {
+    "safetensors_bytes": 28669192,
+    "upstream_fp32_bytes": 202150000,
+    "mean_sqnr_db": 22.01,
+    "mean_rel_h_err": 0.001265,
+    "pre_export_gate_max_diff": 5.960464477539063e-08,
+    "pre_export_gate_layers_verified": "83/83 (0-bit mismatch)"
+  },
+  "benchmarks": {
+    "hardware": "NVIDIA DGX Spark GB10 (sm_121, FP32 compute)",
+    "raw_data": "benchmarks/data/poopeyasr_50m_seq_xq_ood_fleurs.json",
+    "ood_tvspeech_570": {
+      "metric": "CER",
+      "audio_hours": 3.75,
+      "fp32_pct": 5.373,
+      "s4x_4p0_pct": 5.389,
+      "delta_pct": 0.016,
+      "cut_agree_pct": 99.572,
+      "ctc_top1_pct": 92.933,
+      "ctc_kl": 0.8727
+    },
+    "ood_lotusdis_lav123_1379": {
+      "metric": "CER",
+      "audio_hours": 0.72,
+      "fp32_pct": 16.749,
+      "s4x_4p0_pct": 16.77,
+      "delta_pct": 0.021,
+      "cut_agree_pct": 99.37,
+      "ctc_top1_pct": 97.184,
+      "ctc_kl": 0.12543
+    },
+    "ood_lotusdis_con123_2000": {
+      "metric": "CER",
+      "audio_hours": 0.96,
+      "fp32_pct": 14.532,
+      "s4x_4p0_pct": 14.635,
+      "delta_pct": 0.103,
+      "cut_agree_pct": 99.423,
+      "ctc_top1_pct": 97.378,
+      "ctc_kl": 0.12985
+    },
+    "heldout_fleurs_th_1011": {
+      "metric": "CER",
+      "audio_hours": 3.32,
+      "fp32_pct": 9.852,
+      "s4x_4p0_pct": 9.859,
+      "delta_pct": 0.007,
+      "cut_agree_pct": 99.735,
+      "ctc_top1_pct": 98.768,
+      "ctc_kl": 0.0941
+    },
+    "heldout_fleurs_en_200": {
+      "metric": "WER",
+      "audio_hours": 0.54,
+      "fp32_pct": 20.121,
+      "s4x_4p0_pct": 20.191,
+      "delta_pct": 0.07,
+      "cut_agree_pct": 99.418,
+      "ctc_top1_pct": 93.604,
+      "ctc_kl": 0.64079
+    }
+  }
+}

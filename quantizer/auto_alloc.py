@@ -274,6 +274,113 @@ def build_simple_allocation(
     return alloc, meta
 
 
+def build_aplus_allocation(
+    items: Sequence[TensorAllocationItem],
+    target_quant_bytes: int,
+    dense_profile: str = "rpq_4p0",
+) -> Tuple[Dict[str, str], Dict[str, Any]]:
+    """
+    S4X Standard (A+) pure-v1.1 adjacent-tier monotonic allocator (0x rht_i8):
+      - Locks dense_trunk + MTP tensors at ``dense_profile`` (default ``rpq_4p0``) whenever feasible.
+      - Selects the highest feasible uniform expert floor tier in
+        ``{rpq_2p5, rpq_3p0, rpq_3p5, rpq_4p0}`` and upgrades experts ONLY to the single
+        adjacent ``+0.5 bpw`` tier (never mixes ``rpq_2p5`` with ``rpq_3p5`` or ``rpq_4p0``).
+      - Upgrades ``down_proj`` / ``w2`` tensors first, ranked by ``Δloss / Δbytes`` when
+        per-tensor sensitivity (``loss_by_rate``) is supplied, falling back to boundary-layer order.
+    """
+    get_profile(dense_profile)
+    alloc: Dict[str, str] = {}
+    dense_items = [it for it in items if it.role != "routed_expert" and it.locked_profile is None]
+    expert_items = [it for it in items if it.role == "routed_expert" and it.locked_profile is None]
+    locked_items = [it for it in items if it.locked_profile is not None]
+
+    for it in locked_items:
+        alloc[it.name] = str(it.locked_profile)
+
+    locked_bytes = sum(it.bytes_by_rate[alloc[it.name]] for it in locked_items)
+    rem_budget = target_quant_bytes - locked_bytes
+
+    def _fill_adjacent_monotonic(group: List[TensorAllocationItem], budget: int) -> Tuple[int, str, Optional[str]]:
+        if not group:
+            return 0, NORMATIVE_RATES[-1], None
+
+        # Pick highest feasible uniform floor tier
+        floor_idx = 0
+        for idx, r in enumerate(NORMATIVE_RATES):
+            tier_b = sum(it.bytes_by_rate[r] for it in group)
+            if tier_b <= budget:
+                floor_idx = idx
+            else:
+                break
+
+        floor_rate = NORMATIVE_RATES[floor_idx]
+        for it in group:
+            alloc[it.name] = floor_rate
+        used = sum(it.bytes_by_rate[floor_rate] for it in group)
+
+        if floor_idx == len(NORMATIVE_RATES) - 1 or used >= budget:
+            return used, floor_rate, None
+
+        ceil_rate = NORMATIVE_RATES[floor_idx + 1]
+        layer_ids = [it.layer_idx for it in group if it.layer_idx is not None]
+        max_l = max(layer_ids) if layer_ids else 0
+
+        def _aplus_priority(it: TensorAllocationItem) -> Tuple[int, float, int, str]:
+            leaf = it.name.rsplit(".", 1)[-1]
+            is_down = 0 if leaf in ("down_proj", "w2", "o_proj", "out_proj") else 1
+            # Negative gain so highest Δloss/Δbytes sorts first when sensitivity is available
+            gain_neg = 0.0
+            if it.loss_by_rate:
+                losses = _monotone_losses(it)
+                dl = max(0.0, losses[floor_rate] - losses[ceil_rate])
+                db = max(1, it.bytes_by_rate[ceil_rate] - it.bytes_by_rate[floor_rate])
+                gain_neg = -(dl / float(db))
+            li = it.layer_idx if it.layer_idx is not None else (max_l // 2)
+            edge_dist = min(li, max(max_l - li, 0))
+            return (is_down, gain_neg, edge_dist, it.name)
+
+        upgraded_any = False
+        for it in sorted(group, key=_aplus_priority):
+            delta = it.bytes_by_rate[ceil_rate] - it.bytes_by_rate[floor_rate]
+            if used + delta <= budget:
+                alloc[it.name] = ceil_rate
+                used += delta
+                upgraded_any = True
+
+        return used, floor_rate, (ceil_rate if upgraded_any else None)
+
+    floor_tier: str = dense_profile
+    ceil_tier: Optional[str] = None
+    if expert_items:
+        dense_at_target = sum(it.bytes_by_rate[dense_profile] for it in dense_items)
+        experts_min = sum(it.bytes_by_rate[NORMATIVE_RATES[0]] for it in expert_items)
+        if dense_at_target + experts_min <= rem_budget:
+            for it in dense_items:
+                alloc[it.name] = dense_profile
+            _, floor_tier, ceil_tier = _fill_adjacent_monotonic(expert_items, rem_budget - dense_at_target)
+        else:
+            for it in expert_items:
+                alloc[it.name] = NORMATIVE_RATES[0]
+            _, floor_tier, ceil_tier = _fill_adjacent_monotonic(dense_items, max(0, rem_budget - experts_min))
+    else:
+        _, floor_tier, ceil_tier = _fill_adjacent_monotonic(dense_items, rem_budget)
+
+    total_bytes = sum(it.bytes_by_rate[alloc[it.name]] for it in items)
+    rate_counts: Dict[str, int] = {}
+    for r in alloc.values():
+        rate_counts[r] = rate_counts.get(r, 0) + 1
+    meta = {
+        "strategy": "s4x_standard_aplus",
+        "format": "s4x-standard-a-plus-v1p1",
+        "dense_profile": dense_profile,
+        "adjacent_tiers": [floor_tier] + ([ceil_tier] if ceil_tier else []),
+        "target_quant_bytes": int(target_quant_bytes),
+        "allocated_quant_bytes": int(total_bytes),
+        "rate_counts": rate_counts,
+    }
+    return alloc, meta
+
+
 def solve_knapsack_allocation(
     items: Sequence[TensorAllocationItem],
     target_quant_bytes: int,

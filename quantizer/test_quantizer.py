@@ -69,6 +69,7 @@ from cli import quantize_checkpoint  # noqa: E402
 from auto_alloc import (  # noqa: E402
     NORMATIVE_RATES,
     TensorAllocationItem,
+    build_aplus_allocation,
     build_simple_allocation,
     evaluate_auto_vs_simple_gate,
     parse_target_size,
@@ -772,6 +773,97 @@ def test_10_preinvert_block64_and_cuda_bit_exact() -> None:
     print("  PASS CUDA fast kernel bit-exact vs C99 CPU (8/8 profile x imp, 0 byte diff) + CUDA LDLQ 0-bit decode")
 
 
+def test_11_aplus_allocator_and_routed_h_ldlq() -> None:
+    print("[Test 11] S4X Standard (A+) adjacent-tier allocator & Routed-H LDLQ (3D MoE)")
+    # 1. Verify adjacent-tier monotonicity invariant across budgets
+    items = []
+    for li in range(4):
+        items.append(TensorAllocationItem(f"model.layers.{li}.self_attn.q_proj", (128, 128), role="dense_trunk"))
+        items.append(
+            TensorAllocationItem(
+                f"model.layers.{li}.mlp.experts.gate_up_proj",
+                (4, 256, 128),
+                role="routed_expert",
+                loss_by_rate={"rpq_2p5": 0.8 + 0.1 * li, "rpq_3p0": 0.4 + 0.05 * li, "rpq_3p5": 0.2, "rpq_4p0": 0.1},
+            )
+        )
+        items.append(
+            TensorAllocationItem(
+                f"model.layers.{li}.mlp.experts.down_proj",
+                (4, 128, 128),
+                role="routed_expert",
+                loss_by_rate={"rpq_2p5": 1.2 + 0.2 * li, "rpq_3p0": 0.6 + 0.1 * li, "rpq_3p5": 0.25, "rpq_4p0": 0.12},
+            )
+        )
+
+    dense_4p0 = sum(it.bytes_by_rate["rpq_4p0"] for it in items if it.role == "dense_trunk")
+    exp_3p0 = sum(it.bytes_by_rate["rpq_3p0"] for it in items if it.role == "routed_expert")
+    exp_3p5 = sum(it.bytes_by_rate["rpq_3p5"] for it in items if it.role == "routed_expert")
+    mid_budget = dense_4p0 + (exp_3p0 + exp_3p5) // 2
+
+    alloc, meta = build_aplus_allocation(items, mid_budget)
+    assert meta["allocated_quant_bytes"] <= mid_budget
+    for it in items:
+        if it.role == "dense_trunk":
+            assert alloc[it.name] == "rpq_4p0", f"A+ must lock dense at rpq_4p0, got {alloc[it.name]}"
+    exp_rates_used = {alloc[it.name] for it in items if it.role == "routed_expert"}
+    assert exp_rates_used <= {"rpq_3p0", "rpq_3p5"}, f"A+ violated adjacent-tier rule: {exp_rates_used}"
+    assert "rpq_3p5" in exp_rates_used
+    # Verify down_proj upgraded before gate_up_proj
+    down_upgraded = sum(1 for it in items if it.name.endswith("down_proj") and alloc[it.name] == "rpq_3p5")
+    assert down_upgraded == 4, f"Expected all 4 down_proj upgraded first, got {down_upgraded}"
+    print(f"  PASS build_aplus_allocation | tiers={meta['adjacent_tiers']} | rates={meta['rate_counts']}")
+
+    # 2. Verify Routed-H LDLQ end-to-end on synthetic 3D MoE experts [E=4, N=128, K=128]
+    try:
+        import torch
+    except ImportError:
+        print("  SKIP routed_hessian (torch not installed)")
+        return
+
+    from routed_hessian import blend_routed_expert_hessian, quantize_routed_experts_ldlq
+
+    torch.manual_seed(20261229)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    E, N, K = 4, 128, 128
+    W = torch.randn(E, N, K, device=dev, dtype=torch.float32) * 0.05
+    A_sh = torch.randn(256, K, device=dev, dtype=torch.float64)
+    H_sh = (A_sh.t() @ A_sh) / 256.0
+    H_list = []
+    for e in range(E):
+        A_e = torch.randn(128, K, device=dev, dtype=torch.float64)
+        H_e = (A_e.t() @ A_e) / 128.0
+        H_blended, lam = blend_routed_expert_hessian(H_e, H_sh, routed_tokens=e * 200, min_tokens=4 * K)
+        if e == 0:
+            assert abs(lam - 1.0) < 1e-9
+        H_list.append(H_blended)
+
+    res = quantize_routed_experts_ldlq(
+        W, H_list, profile="rpq_3p0", damp=0.3, fallback_damp=1.0, n_starts=2, chunk_experts=2
+    )
+    assert res["q_data"].shape == (E, N // 16, K // 64, 384)
+    assert res["s_row_eff"].shape == (E, N)
+    assert res["sqnr_db"] > 15.0, f"Low Routed-H SQNR: {res['sqnr_db']}"
+    ref_prof = ref_dec.PROFILES_V1P1["rpq_3p0"]
+    ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+    qd = res["q_data"].numpy()
+    qs = res["q_s8"].numpy()
+    for e in range(E):
+        for ni in range(N // 16):
+            for kj in range(K // 64):
+                dec = ref_dec.decode_strip_v1p1_s8(qd[e, ni, kj].tobytes(), ref_prof, ref_tbl)
+                exp = qs[e, ni * 16 : (ni + 1) * 16, kj * 64 : (kj + 1) * 64].reshape(-1).tolist()
+                assert dec == exp, f"Routed-H decode mismatch at e={e}, ({ni},{kj})"
+
+    # Verify SQNR guardrail triggers fallback_damp=1.0 when baseline is artificially high
+    res_fb = quantize_routed_experts_ldlq(
+        W, H_list, profile="rpq_3p0", damp=0.3, fallback_damp=1.0, n_starts=1,
+        baseline_sqnr_db=res["sqnr_db"] + 5.0, sqnr_drop_limit_db=-1.0,
+    )
+    assert res_fb["guardrail_triggered"] is True and abs(res_fb["damp"] - 1.0) < 1e-9
+    print(f"  PASS routed_hessian LDLQ | E={E} SQNR={res['sqnr_db']:.2f} dB | 0-bit decode | guardrail OK")
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -784,7 +876,8 @@ def main() -> int:
     test_8_ddfse_taps0_bit_identical()
     test_9_ddfse_synthetic_hessian_monotonic()
     test_10_preinvert_block64_and_cuda_bit_exact()
-    print("=== ALL 10 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_11_aplus_allocator_and_routed_h_ldlq()
+    print("=== ALL 11 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

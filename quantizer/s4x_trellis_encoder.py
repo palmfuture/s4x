@@ -1260,7 +1260,7 @@ __device__ __forceinline__ int block_argmin_excl(
     for (int off = 16; off > 0; off >>= 1) {
         float ov = __shfl_down_sync(0xFFFFFFFFu, best_v, off);
         int oi = __shfl_down_sync(0xFFFFFFFFu, best_i, off);
-        if (ov < best_v) { best_v = ov; best_i = oi; }
+        if (ov < best_v || (ov == best_v && oi < best_i)) { best_v = ov; best_i = oi; }
     }
     int lane = tid & 31, warp = tid >> 5;
     if (lane == 0) { red_val[warp] = best_v; red_idx[warp] = best_i; }
@@ -1273,7 +1273,7 @@ __device__ __forceinline__ int block_argmin_excl(
         for (int off = 16; off > 0; off >>= 1) {
             float ov = __shfl_down_sync(0xFFFFFFFFu, wv, off);
             int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off);
-            if (ov < wv) { wv = ov; wi = oi; }
+            if (ov < wv || (ov == wv && oi < wi)) { wv = ov; wi = oi; }
         }
         if (lane == 0) red_idx[0] = wi;
     }
@@ -1281,7 +1281,53 @@ __device__ __forceinline__ int block_argmin_excl(
     return red_idx[0];
 }
 
-template <int K_C, int F_BITS, int N_BINS>
+template <int K_C>
+__device__ __forceinline__ void load_best_pred_warp(
+    const float* __restrict__ cost_cur,
+    int m_blk,
+    int lane,
+    float &best_p,
+    uint8_t &win_k
+) {
+    if constexpr (K_C == 4) {
+        const float4* __restrict__ c4 = reinterpret_cast<const float4*>(cost_cur) + (m_blk << 2);
+        int sub_k0 = (lane & 3) << 2;
+        int src_lane = (lane & 7) << 2;
+        int my_q = lane >> 3;
+        #pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            float4 v = c4[(q << 5) + lane];
+            float mv = v.x; int mk = sub_k0;
+            if (v.y < mv) { mv = v.y; mk = sub_k0 + 1; }
+            if (v.z < mv) { mv = v.z; mk = sub_k0 + 2; }
+            if (v.w < mv) { mv = v.w; mk = sub_k0 + 3; }
+
+            float ov = __shfl_down_sync(0xFFFFFFFFu, mv, 2, 4);
+            int   ok = __shfl_down_sync(0xFFFFFFFFu, mk, 2, 4);
+            if (ov < mv || (ov == mv && ok < mk)) { mv = ov; mk = ok; }
+            ov = __shfl_down_sync(0xFFFFFFFFu, mv, 1, 4);
+            ok = __shfl_down_sync(0xFFFFFFFFu, mk, 1, 4);
+            if (ov < mv || (ov == mv && ok < mk)) { mv = ov; mk = ok; }
+
+            float got_v = __shfl_sync(0xFFFFFFFFu, mv, src_lane);
+            int   got_k = __shfl_sync(0xFFFFFFFFu, mk, src_lane);
+            if (my_q == q) {
+                best_p = got_v;
+                win_k = (uint8_t)got_k;
+            }
+        }
+    } else {
+        float4 v = reinterpret_cast<const float4*>(cost_cur)[m_blk + lane];
+        float mv = v.x; uint8_t mk = 0;
+        if (v.y < mv) { mv = v.y; mk = 1; }
+        if (v.z < mv) { mv = v.z; mk = 2; }
+        if (v.w < mv) { mv = v.w; mk = 3; }
+        best_p = mv;
+        win_k = mk;
+    }
+}
+
+template <int K_C, int F_BITS, int N_BINS, bool HAS_IMP>
 __global__ void s4x_v1p1_viterbi_kernel(
     const float* __restrict__ strips_in,
     const float* __restrict__ imp_in,
@@ -1291,6 +1337,8 @@ __global__ void s4x_v1p1_viterbi_kernel(
     int8_t* __restrict__ q_s8_out,
     uint8_t* __restrict__ packed_out,
     uint8_t* __restrict__ ws_bp,
+    float* __restrict__ ws_cost,
+    int smem_mode,
     int num_strips,
     int n_starts
 ) {
@@ -1305,26 +1353,43 @@ __global__ void s4x_v1p1_viterbi_kernel(
     constexpr int T_BYTES = (N_STEPS * K_C) / 8;
     constexpr int F_BYTES = (STRIP_W * F_BITS) / 8;
     constexpr int STRIP_BYTES = T_BYTES + F_BYTES;
+    constexpr int U_SIZE = N_BINS >> F_BITS;
+    constexpr int LUT_ELEMS = 4 * U_SIZE;
+
+    const int tid = threadIdx.x;
+    const int nthreads = blockDim.x;
+    const int bid = blockIdx.x;
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
 
     extern __shared__ float smem[];
-    float* buf_a    = smem;
-    float* buf_b    = buf_a + S;
-    float* s_tbl    = buf_b + S;
+    float* buf_a = nullptr;
+    float* buf_b = nullptr;
+    float* s_tbl = nullptr;
+    if (smem_mode == 0) {
+        buf_a = smem;
+        buf_b = buf_a + S;
+        s_tbl = buf_b + S;
+    } else if (smem_mode == 1) {
+        buf_a = smem;
+        buf_b = ws_cost + (size_t)bid * (size_t)S;
+        s_tbl = buf_a + S;
+    } else {
+        buf_a = ws_cost + (size_t)bid * (size_t)(2 * S);
+        buf_b = buf_a + S;
+        s_tbl = smem;
+    }
     float* w_buf    = s_tbl + N_BINS;
     float* imp_buf  = w_buf + STRIP_W;
-    float* best_out = imp_buf + STRIP_W;
+    float* bf_lut_0 = HAS_IMP ? (imp_buf + STRIP_W) : imp_buf;
+    float* bf_lut_1 = bf_lut_0 + LUT_ELEMS;
 
     __shared__ int8_t s_tbl_s8[N_BINS];
-    __shared__ int8_t best_qs8[STRIP_W];
     __shared__ uint8_t best_packed[STRIP_BYTES];
     __shared__ int seed_states[4];
     __shared__ float best_strip_cost;
     __shared__ float red_val[32];
     __shared__ int red_idx[32];
-
-    const int tid = threadIdx.x;
-    const int nthreads = blockDim.x;
-    const int bid = blockIdx.x;
 
     for (int i = tid; i < N_BINS; i += nthreads) {
         s_tbl[i] = g_tbl_scaled[i];
@@ -1334,12 +1399,21 @@ __global__ void s4x_v1p1_viterbi_kernel(
 
     uint8_t* bp = ws_bp + (size_t)bid * (size_t)N_STEPS * (size_t)M;
 
+    auto fill_lut = [&](float* dst_lut, int step_t) {
+        for (int idx = tid; idx < LUT_ELEMS; idx += nthreads) {
+            int j = idx / U_SIZE;
+            uint32_t u = (uint32_t)(idx & (U_SIZE - 1));
+            float dv; uint32_t df, db;
+            dst_lut[idx] = best_fine_v1p1<F_BITS, N_BINS>(w_buf[4 * step_t + j], u, s_tbl, dv, df, db);
+        }
+    };
+
     for (int si = bid; si < num_strips; si += gridDim.x) {
         const float* in_ptr = strips_in + (size_t)si * STRIP_W;
-        const float* im_ptr = (imp_in != nullptr) ? (imp_in + (size_t)si * STRIP_W) : nullptr;
+        const float* im_ptr = HAS_IMP ? (imp_in + (size_t)si * STRIP_W) : nullptr;
         for (int i = tid; i < STRIP_W; i += nthreads) {
             w_buf[i] = in_ptr[i];
-            imp_buf[i] = (im_ptr != nullptr) ? im_ptr[i] : 1.0f;
+            if constexpr (HAS_IMP) imp_buf[i] = im_ptr[i];
         }
         if (tid == 0) best_strip_cost = 1e30f;
 
@@ -1347,32 +1421,46 @@ __global__ void s4x_v1p1_viterbi_kernel(
         float* cost_nxt = buf_b;
         for (int s = tid; s < S; s += nthreads) cost_cur[s] = 0.0f;
         __syncthreads();
+        fill_lut(bf_lut_0, N_STEPS - WARM_STEPS);
+        __syncthreads();
 
         for (int t = N_STEPS - WARM_STEPS; t < N_STEPS; ++t) {
-            float w0 = w_buf[4*t+0], w1 = w_buf[4*t+1], w2 = w_buf[4*t+2], w3 = w_buf[4*t+3];
-            float i0 = imp_buf[4*t+0], i1 = imp_buf[4*t+1], i2 = imp_buf[4*t+2], i3 = imp_buf[4*t+3];
-            for (int m = tid; m < M; m += nthreads) {
-                int p_base = m << K_C;
-                float best_p = cost_cur[p_base];
-                #pragma unroll
-                for (int k = 1; k < B; ++k) {
-                    float c = cost_cur[p_base | k];
-                    if (c < best_p) best_p = c;
-                }
+            int p_idx = (t - (N_STEPS - WARM_STEPS)) & 1;
+            const float* cur_lut = p_idx ? bf_lut_1 : bf_lut_0;
+            float* nxt_lut       = p_idx ? bf_lut_0 : bf_lut_1;
+            const float* l0 = cur_lut;
+            const float* l1 = cur_lut + U_SIZE;
+            const float* l2 = cur_lut + 2 * U_SIZE;
+            const float* l3 = cur_lut + 3 * U_SIZE;
+
+            float i0 = 1.0f, i1 = 1.0f, i2 = 1.0f, i3 = 1.0f;
+            if constexpr (HAS_IMP) {
+                i0 = imp_buf[4*t+0]; i1 = imp_buf[4*t+1]; i2 = imp_buf[4*t+2]; i3 = imp_buf[4*t+3];
+            }
+            uint32_t salt = S4X_C2 ^ (((uint32_t)t & 63u) * S4X_C3);
+
+            for (int m_blk = warp * 32; m_blk < M; m_blk += nthreads) {
+                int m = m_blk + lane;
+                float best_p; uint8_t win_k_unused;
+                load_best_pred_warp<K_C>(cost_cur, m_blk, lane, best_p, win_k_unused);
+                uint32_t m_xor_salt = (uint32_t)m ^ salt;
                 #pragma unroll
                 for (int c = 0; c < B; ++c) {
                     int s = m | (c << SHIFT_HI);
-                    uint32_t h = s4x_mix32_h1((uint32_t)s, (uint32_t)t);
-                    uint32_t u0, u1, u2, u3, df, db;
-                    extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
-                    float dv;
-                    float err = i0 * best_fine_v1p1<F_BITS, N_BINS>(w0, u0, s_tbl, dv, df, db)
-                              + i1 * best_fine_v1p1<F_BITS, N_BINS>(w1, u1, s_tbl, dv, df, db)
-                              + i2 * best_fine_v1p1<F_BITS, N_BINS>(w2, u2, s_tbl, dv, df, db)
-                              + i3 * best_fine_v1p1<F_BITS, N_BINS>(w3, u3, s_tbl, dv, df, db);
+                    uint32_t x = (m_xor_salt ^ ((uint32_t)c << SHIFT_HI)) * S4X_C0;
+                    x ^= x >> 16;
+                    uint32_t u0, u1, u2, u3;
+                    extract_u4_v1p1<F_BITS, N_BINS>(x, u0, u1, u2, u3);
+                    float err;
+                    if constexpr (HAS_IMP) {
+                        err = i0 * l0[u0] + i1 * l1[u1] + i2 * l2[u2] + i3 * l3[u3];
+                    } else {
+                        err = l0[u0] + l1[u1] + l2[u2] + l3[u3];
+                    }
                     cost_nxt[s] = best_p + err;
                 }
             }
+            if (t + 1 < N_STEPS) fill_lut(nxt_lut, t + 1);
             float* tmp = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp;
             __syncthreads();
         }
@@ -1389,37 +1477,47 @@ __global__ void s4x_v1p1_viterbi_kernel(
             cost_cur = buf_a;
             cost_nxt = buf_b;
             for (int s = tid; s < S; s += nthreads) cost_cur[s] = (s == s_seed) ? 0.0f : 1e20f;
+            fill_lut(bf_lut_0, 0);
             __syncthreads();
 
             for (int t = 0; t < N_STEPS; ++t) {
                 uint8_t* bp_row = bp + (size_t)t * (size_t)M;
-                float w0 = w_buf[4*t+0], w1 = w_buf[4*t+1], w2 = w_buf[4*t+2], w3 = w_buf[4*t+3];
-                float i0 = imp_buf[4*t+0], i1 = imp_buf[4*t+1], i2 = imp_buf[4*t+2], i3 = imp_buf[4*t+3];
+                const float* cur_lut = (t & 1) ? bf_lut_1 : bf_lut_0;
+                float* nxt_lut       = (t & 1) ? bf_lut_0 : bf_lut_1;
+                const float* l0 = cur_lut;
+                const float* l1 = cur_lut + U_SIZE;
+                const float* l2 = cur_lut + 2 * U_SIZE;
+                const float* l3 = cur_lut + 3 * U_SIZE;
 
-                for (int m = tid; m < M; m += nthreads) {
-                    int p_base = m << K_C;
-                    float best_p = cost_cur[p_base];
-                    uint8_t win_k = 0;
-                    #pragma unroll
-                    for (int k = 1; k < B; ++k) {
-                        float c = cost_cur[p_base | k];
-                        if (c < best_p) { best_p = c; win_k = (uint8_t)k; }
-                    }
-                    bp_row[m] = win_k;
+                float i0 = 1.0f, i1 = 1.0f, i2 = 1.0f, i3 = 1.0f;
+                if constexpr (HAS_IMP) {
+                    i0 = imp_buf[4*t+0]; i1 = imp_buf[4*t+1]; i2 = imp_buf[4*t+2]; i3 = imp_buf[4*t+3];
+                }
+                uint32_t salt = S4X_C2 ^ (((uint32_t)t & 63u) * S4X_C3);
+
+                for (int m_blk = warp * 32; m_blk < M; m_blk += nthreads) {
+                    int m = m_blk + lane;
+                    float best_p; uint8_t win_k;
+                    load_best_pred_warp<K_C>(cost_cur, m_blk, lane, best_p, win_k);
+                    __stcs(&bp_row[m], win_k);
+                    uint32_t m_xor_salt = (uint32_t)m ^ salt;
                     #pragma unroll
                     for (int c = 0; c < B; ++c) {
                         int s = m | (c << SHIFT_HI);
-                        uint32_t h = s4x_mix32_h1((uint32_t)s, (uint32_t)t);
-                        uint32_t u0, u1, u2, u3, df, db;
-                        extract_u4_v1p1<F_BITS, N_BINS>(h, u0, u1, u2, u3);
-                        float dv;
-                        float err = i0 * best_fine_v1p1<F_BITS, N_BINS>(w0, u0, s_tbl, dv, df, db)
-                                  + i1 * best_fine_v1p1<F_BITS, N_BINS>(w1, u1, s_tbl, dv, df, db)
-                                  + i2 * best_fine_v1p1<F_BITS, N_BINS>(w2, u2, s_tbl, dv, df, db)
-                                  + i3 * best_fine_v1p1<F_BITS, N_BINS>(w3, u3, s_tbl, dv, df, db);
+                        uint32_t x = (m_xor_salt ^ ((uint32_t)c << SHIFT_HI)) * S4X_C0;
+                        x ^= x >> 16;
+                        uint32_t u0, u1, u2, u3;
+                        extract_u4_v1p1<F_BITS, N_BINS>(x, u0, u1, u2, u3);
+                        float err;
+                        if constexpr (HAS_IMP) {
+                            err = i0 * l0[u0] + i1 * l1[u1] + i2 * l2[u2] + i3 * l3[u3];
+                        } else {
+                            err = l0[u0] + l1[u1] + l2[u2] + l3[u3];
+                        }
                         cost_nxt[s] = best_p + err;
                     }
                 }
+                if (t + 1 < N_STEPS) fill_lut(nxt_lut, t + 1);
                 float* tmp = cost_cur; cost_cur = cost_nxt; cost_nxt = tmp;
                 __syncthreads();
             }
@@ -1428,6 +1526,8 @@ __global__ void s4x_v1p1_viterbi_kernel(
                 float cyc = cost_cur[s_seed];
                 if (cyc < best_strip_cost) {
                     best_strip_cost = cyc;
+                    float* out_ptr = strips_out + (size_t)si * STRIP_W;
+                    int8_t* q_ptr  = q_s8_out + (size_t)si * STRIP_W;
                     if (packed_out != nullptr) {
                         for (int i = 0; i < STRIP_BYTES; ++i) best_packed[i] = 0u;
                     }
@@ -1445,10 +1545,10 @@ __global__ void s4x_v1p1_viterbi_kernel(
                         best_fine_v1p1<F_BITS, N_BINS>(w_buf[4*t+1], u1, s_tbl, v1, f1, b1);
                         best_fine_v1p1<F_BITS, N_BINS>(w_buf[4*t+2], u2, s_tbl, v2, f2, b2);
                         best_fine_v1p1<F_BITS, N_BINS>(w_buf[4*t+3], u3, s_tbl, v3, f3, b3);
-                        best_out[4*t+0] = v0; best_out[4*t+1] = v1;
-                        best_out[4*t+2] = v2; best_out[4*t+3] = v3;
-                        best_qs8[4*t+0] = s_tbl_s8[b0]; best_qs8[4*t+1] = s_tbl_s8[b1];
-                        best_qs8[4*t+2] = s_tbl_s8[b2]; best_qs8[4*t+3] = s_tbl_s8[b3];
+                        out_ptr[4*t+0] = v0; out_ptr[4*t+1] = v1;
+                        out_ptr[4*t+2] = v2; out_ptr[4*t+3] = v3;
+                        q_ptr[4*t+0] = s_tbl_s8[b0]; q_ptr[4*t+1] = s_tbl_s8[b1];
+                        q_ptr[4*t+2] = s_tbl_s8[b2]; q_ptr[4*t+3] = s_tbl_s8[b3];
 
                         if (packed_out != nullptr) {
                             uint32_t c_bits = (uint32_t)(cur_s >> SHIFT_HI) & ((1u << K_C) - 1u);
@@ -1476,12 +1576,6 @@ __global__ void s4x_v1p1_viterbi_kernel(
             __syncthreads();
         }
 
-        float* out_ptr = strips_out + (size_t)si * STRIP_W;
-        int8_t* q_ptr  = q_s8_out + (size_t)si * STRIP_W;
-        for (int i = tid; i < STRIP_W; i += nthreads) {
-            out_ptr[i] = best_out[i];
-            q_ptr[i] = best_qs8[i];
-        }
         if (packed_out != nullptr) {
             uint8_t* p_ptr = packed_out + (size_t)si * STRIP_BYTES;
             for (int i = tid; i < STRIP_BYTES; i += nthreads) p_ptr[i] = best_packed[i];
@@ -1867,6 +1961,7 @@ __global__ void s4x_v1p1_viterbi_ddfse_kernel(
 
 static torch::Tensor g_ws_bp;
 static torch::Tensor g_ws_hist;
+static torch::Tensor g_ws_cost;
 
 std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
     torch::Tensor strips_in,
@@ -1988,34 +2083,63 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
 
     const float* imp_ptr = nullptr;
     torch::Tensor imp_contig;
+    bool has_imp = false;
     if (imp_in_opt.has_value()) {
         imp_contig = imp_in_opt.value().contiguous();
         imp_ptr = imp_contig.data_ptr<float>();
+        has_imp = true;
     }
+
+    int dev_id = strips_in.device().index();
+    int sm_count = 48;
+    int max_optin_smem = 49152;
+    cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, dev_id);
+    cudaDeviceGetAttribute(&max_optin_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_id);
 
     int S = 1 << 14;
     int M = S >> k_c;
-    int grid = min(num_strips, 108);
+    int u_size = n_bins >> f_bits;
+    int lut_floats = 2 * 4 * u_size;
+    int grid = min(num_strips, max(sm_count, 1));
     int threads = min(M, 1024);
+
+    size_t smem_base = (size_t)(n_bins + (has_imp ? 2048 : 1024) + lut_floats) * sizeof(float);
+    size_t smem_mode0 = smem_base + (size_t)(2 * S) * sizeof(float);
+    size_t smem_cap = (max_optin_smem > 4096) ? (size_t)(max_optin_smem - 4096) : 0;
+
+    int smem_mode = (smem_mode0 <= smem_cap) ? 0 : 2;
+    size_t smem = (smem_mode == 0) ? smem_mode0 : smem_base;
 
     int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
     if (!g_ws_bp.defined() || g_ws_bp.device() != strips_in.device() || g_ws_bp.numel() < need_bytes) {
         g_ws_bp = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
     }
 
-    size_t smem = (size_t)(2 * S + n_bins + 3 * 1024) * sizeof(float);
+    float* ws_cost_ptr = nullptr;
+    if (smem_mode > 0) {
+        int64_t need_floats = (int64_t)grid * (int64_t)((smem_mode == 1) ? S : (2 * S));
+        if (!g_ws_cost.defined() || g_ws_cost.device() != strips_in.device() || g_ws_cost.numel() < need_floats) {
+            g_ws_cost = torch::empty({need_floats}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+        }
+        ws_cost_ptr = g_ws_cost.data_ptr<float>();
+    }
+
     uint8_t* p_ptr = return_packed ? packed_out.data_ptr<uint8_t>() : nullptr;
 
-    auto launch = [&](auto K_t, auto F_t, auto NB_t) {
+    auto launch = [&](auto K_t, auto F_t, auto NB_t, auto IMP_t) {
         constexpr int K = decltype(K_t)::value;
         constexpr int F = decltype(F_t)::value;
         constexpr int NB = decltype(NB_t)::value;
-        cudaFuncSetAttribute(
-            s4x_v1p1_viterbi_kernel<K, F, NB>,
-            cudaFuncAttributeMaxDynamicSharedMemorySize,
-            (int)smem
-        );
-        s4x_v1p1_viterbi_kernel<K, F, NB><<<grid, threads, smem>>>(
+        constexpr bool HI = decltype(IMP_t)::value;
+        if (smem > 49152) {
+            cudaError_t attr_err = cudaFuncSetAttribute(
+                s4x_v1p1_viterbi_kernel<K, F, NB, HI>,
+                cudaFuncAttributeMaxDynamicSharedMemorySize,
+                (int)smem
+            );
+            TORCH_CHECK(attr_err == cudaSuccess, "cudaFuncSetAttribute failed: ", cudaGetErrorString(attr_err));
+        }
+        s4x_v1p1_viterbi_kernel<K, F, NB, HI><<<grid, threads, smem>>>(
             strips_in.data_ptr<float>(),
             imp_ptr,
             tbl_s8.data_ptr<int8_t>(),
@@ -2024,15 +2148,24 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
             q_s8_out.data_ptr<int8_t>(),
             p_ptr,
             g_ws_bp.data_ptr<uint8_t>(),
+            ws_cost_ptr,
+            smem_mode,
             num_strips,
             n_starts
         );
+        cudaError_t kerr = cudaGetLastError();
+        TORCH_CHECK(kerr == cudaSuccess, "s4x_v1p1_viterbi_kernel launch failed: ", cudaGetErrorString(kerr));
     };
 
-    if      (k_c == 2 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
-    else if (k_c == 4 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
-    else if (k_c == 2 && f_bits == 3 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,3>{}, std::integral_constant<int,256>{});
-    else if (k_c == 4 && f_bits == 3 && n_bins == 1024) launch(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1024>{});
+    auto dispatch_imp = [&](auto K_t, auto F_t, auto NB_t) {
+        if (has_imp) launch(K_t, F_t, NB_t, std::integral_constant<bool, true>{});
+        else         launch(K_t, F_t, NB_t, std::integral_constant<bool, false>{});
+    };
+
+    if      (k_c == 2 && f_bits == 2 && n_bins == 256)  dispatch_imp(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
+    else if (k_c == 4 && f_bits == 2 && n_bins == 256)  dispatch_imp(std::integral_constant<int,4>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
+    else if (k_c == 2 && f_bits == 3 && n_bins == 256)  dispatch_imp(std::integral_constant<int,2>{}, std::integral_constant<int,3>{}, std::integral_constant<int,256>{});
+    else if (k_c == 4 && f_bits == 3 && n_bins == 1024) dispatch_imp(std::integral_constant<int,4>{}, std::integral_constant<int,3>{}, std::integral_constant<int,1024>{});
     else TORCH_CHECK(false, "Unsupported S4X-RPQ v1.1 profile");
 
     return {strips_out, q_s8_out, packed_out};
@@ -2080,7 +2213,7 @@ def _get_cuda_ext() -> Any:
         sm = major * 10 + minor
         arch_flag = f"-gencode=arch=compute_{sm},code=sm_{sm}"
         _CUDA_EXT = load_inline(
-            name=f"s4x_rpq_v1p1_cuda_ext_sm{sm}",
+            name=f"s4x_rpq_v1p1_cuda_ext_v2_sm{sm}",
             cpp_sources=_CPP_SRC,
             cuda_sources=_CUDA_SRC,
             functions=["s4x_v1p1_cuda_encode_strips", "s4x_v1p1_cuda_encode_strips_ddfse"],
@@ -2618,6 +2751,37 @@ def _solve_upper_T_block(U: List[List[float]], E: List[List[float]]) -> List[Lis
     return X
 
 
+def preinvert_block64_diag(hinv_u: Any) -> Any:
+    """Pre-invert all kt diagonal 64x64 upper-triangular blocks of hinv_u ([K, K] or [E, K, K]) in one batched solve."""
+    if torch is not None and isinstance(hinv_u, torch.Tensor):
+        batched = hinv_u.dim() == 3
+        H = hinv_u if batched else hinv_u.unsqueeze(0)
+        if H.dim() != 3 or H.shape[1] != H.shape[2] or H.shape[1] % STRIP_COLS != 0:
+            raise ValueError(f"Expected square hinv_u with K % {STRIP_COLS} == 0, got {tuple(hinv_u.shape)}")
+        ce, K, _ = int(H.shape[0]), int(H.shape[1]), int(H.shape[2])
+        kt = K // STRIP_COLS
+        blocks = torch.stack(
+            [H[:, j * STRIP_COLS : (j + 1) * STRIP_COLS, j * STRIP_COLS : (j + 1) * STRIP_COLS] for j in range(kt)],
+            dim=1,
+        )
+        eye64 = torch.eye(STRIP_COLS, device=H.device, dtype=H.dtype).view(1, 1, STRIP_COLS, STRIP_COLS).expand(
+            ce, kt, STRIP_COLS, STRIP_COLS
+        )
+        inv_blocks = torch.linalg.solve_triangular(blocks, eye64, upper=True)
+        return inv_blocks if batched else inv_blocks.squeeze(0)
+    if np is not None and isinstance(hinv_u, np.ndarray):
+        if hinv_u.ndim != 2 or hinv_u.shape[0] != hinv_u.shape[1] or hinv_u.shape[0] % STRIP_COLS != 0:
+            raise ValueError(f"Expected 2D square hinv_u with K % {STRIP_COLS} == 0, got {hinv_u.shape}")
+        kt = int(hinv_u.shape[0]) // STRIP_COLS
+        eye64 = np.eye(STRIP_COLS, dtype=hinv_u.dtype)
+        out = np.empty((kt, STRIP_COLS, STRIP_COLS), dtype=hinv_u.dtype)
+        for j in range(kt):
+            i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
+            out[j] = np.linalg.solve(hinv_u[i1:i2, i1:i2], eye64)
+        return out
+    raise TypeError(f"Unsupported hinv_u type for preinvert_block64_diag: {type(hinv_u).__name__}")
+
+
 def quantize_linear_weight(
     w: Any,
     profile: Union[str, ProfileSpec] = "rpq_3p0",
@@ -2692,13 +2856,22 @@ def quantize_linear_weight(
         q_data = torch.empty((nt, kt, prof.strip_bytes), device="cpu", dtype=torch.uint8)
         q_s8_mat = torch.empty((N, K), device="cpu", dtype=torch.int8)
 
+        hinv_u_dev = None
+        hinv1_inv = None
+        if hinv_u is not None:
+            if isinstance(hinv_u, torch.Tensor):
+                hinv_u_dev = hinv_u.to(device=w.device, dtype=torch.float32)
+            else:
+                hinv_u_dev = torch.as_tensor(hinv_u, device=w.device, dtype=torch.float32)
+            hinv1_inv = preinvert_block64_diag(hinv_u_dev)
+
         for j in range(kt):
             i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
             w_blk = w_norm[:, i1:i2].contiguous()
             strips = w_blk.view(nt, STRIP_W).contiguous()
             intra_fb = None
             if taps > 0:
-                intra_fb = _slice_hinv_block(hinv_u, i1, i2).to(w_blk.device, dtype=torch.float32)
+                intra_fb = hinv_u_dev[i1:i2, i1:i2]
             q_f32_s, q_s8_s, p_s = encode_strips(
                 strips, prof, unit=u, importance=imp_strips, n_starts=n_starts, return_packed=True,
                 ddfse_taps=taps, intra_feedback=intra_fb,
@@ -2706,12 +2879,10 @@ def quantize_linear_weight(
             q_s8_mat[:, i1:i2] = q_s8_s.cpu().view(N, STRIP_COLS)
             q_data[:, j, :] = p_s.cpu()
 
-            if hinv_u is not None and i2 < K:
+            if hinv_u_dev is not None and i2 < K:
                 q_blk = q_f32_s.view(N, STRIP_COLS)
-                hinv1 = hinv_u[i1:i2, i1:i2].to(w_blk.device, dtype=torch.float32)
-                diff = (w_blk - q_blk).t()
-                err1 = torch.linalg.solve_triangular(hinv1.t(), diff, upper=False).t()
-                w_norm[:, i2:] -= err1 @ hinv_u[i1:i2, i2:].to(w_blk.device, dtype=torch.float32)
+                err1 = (w_blk - q_blk) @ hinv1_inv[j]
+                w_norm[:, i2:] -= err1 @ hinv_u_dev[i1:i2, i2:]
 
         s_row_eff = (s_row.squeeze(-1).cpu().to(torch.float32) * float(u)).contiguous()
         # Exact bit-for-bit match to reference decoder dequantization: float32(q_s8) * s_row_eff

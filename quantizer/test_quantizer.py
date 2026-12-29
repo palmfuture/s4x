@@ -864,6 +864,71 @@ def test_11_aplus_allocator_and_routed_h_ldlq() -> None:
     print(f"  PASS routed_hessian LDLQ | E={E} SQNR={res['sqnr_db']:.2f} dB | 0-bit decode | guardrail OK")
 
 
+def test_12_sequential_xq_ptq_and_recipes() -> None:
+    print("[Test 12] Sequential X_q PTQ (Dense ASR Standard) & recipe JSON validation")
+    # 1. Validate recipe JSON files
+    for fname in ("qwen4_35b_a3b.json", "paxa_poopeyasr_50m.json"):
+        p = QUANTIZER_DIR / "recipes" / fname
+        assert p.is_file(), f"Missing recipe {p}"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        assert data.get("format") == "s4x-rpq-v1.1", f"Unexpected format in {fname}"
+    bench_p = REPO_ROOT / "benchmarks" / "data" / "poopeyasr_50m_seq_xq_ood_fleurs.json"
+    assert bench_p.is_file(), f"Missing benchmark data {bench_p}"
+    bdata = json.loads(bench_p.read_text(encoding="utf-8"))
+    assert "ood_ablation" in bdata and "heldout_fleurs_test" in bdata
+
+    try:
+        import torch
+        import torch.nn as nn
+    except ImportError:
+        print("  PASS recipes JSON OK (SKIP sequential_ptq: torch not installed)")
+        return
+
+    from sequential_ptq import quantize_linear_sequential_xq
+
+    torch.manual_seed(20261229)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    l1 = nn.Linear(128, 128, bias=False).to(dev)
+    l2 = nn.Linear(128, 128, bias=False).to(dev)
+    xs_in = [torch.randn(1, 32, 128, device=dev) for _ in range(4)]
+
+    # Capture FP32 layer-2 inputs before quantizing layer-1
+    with torch.no_grad():
+        xs_l2_fp = [torch.nn.functional.gelu(l1(x)) for x in xs_in]
+
+    rht = TwoSidedRHT(device=dev)
+    res1 = quantize_linear_sequential_xq(
+        l1, xs_in, rht=rht, profile="rpq_4p0", damp_pct=0.05, n_starts=2, calibrate=True, qep_alpha=0.0
+    )
+    assert res1["sqnr_db"] > 20.0 and 0.0 < res1["rel_h_err"] < 0.05
+
+    # Propagate real quantized activations X_q from layer 1 into layer 2
+    with torch.no_grad():
+        xs_l2_q = [torch.nn.functional.gelu(l1(x)) for x in xs_in]
+
+    res2 = quantize_linear_sequential_xq(
+        l2, xs_l2_q, rht=rht, profile="rpq_4p0", damp_pct=0.05, n_starts=2,
+        calibrate=True, xs_fp=xs_l2_fp, qep_alpha=0.25,
+    )
+    assert res2["sqnr_db"] > 20.0 and res2["qep_rel_delta"] > 0.0
+
+    # Verify 0-bit reference decoder parity on both layers
+    ref_prof = ref_dec.PROFILES_V1P1["rpq_4p0"]
+    ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+    for idx, res in enumerate((res1, res2), 1):
+        qd = res["q_data"].numpy()
+        qs = res["q_s8"].numpy()
+        for ni in range(128 // 16):
+            for kj in range(128 // 64):
+                dec = ref_dec.decode_strip_v1p1_s8(qd[ni, kj].tobytes(), ref_prof, ref_tbl)
+                exp = qs[ni * 16 : (ni + 1) * 16, kj * 64 : (kj + 1) * 64].reshape(-1).tolist()
+                assert dec == exp, f"Sequential X_q layer {idx} decode mismatch at ({ni},{kj})"
+    print(
+        f"  PASS sequential_ptq | L1 SQNR={res1['sqnr_db']:.2f} dB rel_H={res1['rel_h_err']:.5f} | "
+        f"L2(QEP) SQNR={res2['sqnr_db']:.2f} dB | 0-bit decode | recipes OK"
+    )
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -877,7 +942,8 @@ def main() -> int:
     test_9_ddfse_synthetic_hessian_monotonic()
     test_10_preinvert_block64_and_cuda_bit_exact()
     test_11_aplus_allocator_and_routed_h_ldlq()
-    print("=== ALL 11 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_12_sequential_xq_ptq_and_recipes()
+    print("=== ALL 12 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

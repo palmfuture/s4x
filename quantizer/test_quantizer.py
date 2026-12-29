@@ -52,6 +52,8 @@ from s4x_trellis_encoder import (  # noqa: E402
     STRIP_ROWS,
     TwoSidedRHT,
     build_s8_table,
+    encode_strips,
+    preinvert_block64_diag,
     quantize_linear_weight,
     s4x_v1p1_init_s8_table_256,
     s4x_v1p1_init_s8_table_1024,
@@ -704,6 +706,72 @@ def test_9_ddfse_synthetic_hessian_monotonic() -> None:
         )
 
 
+def test_10_preinvert_block64_and_cuda_bit_exact() -> None:
+    print("[Test 10] preinvert_block64_diag & bit-exact fast CUDA vs C99 CPU parity")
+    try:
+        import torch
+    except ImportError:
+        print("  SKIP (torch not installed)")
+        return
+
+    torch.manual_seed(20261229)
+    # 1. Verify 2D & 3D batched preinvert_block64_diag against per-block solve_triangular
+    K = 256
+    A2 = torch.randn(K, K, dtype=torch.float32)
+    U2 = torch.linalg.cholesky(A2.t() @ A2 / K + 0.5 * torch.eye(K), upper=True)
+    inv2 = preinvert_block64_diag(U2)
+    assert inv2.shape == (K // 64, 64, 64)
+    W_blk = torch.randn(32, 64, dtype=torch.float32)
+    for j in range(K // 64):
+        blk = U2[j * 64 : (j + 1) * 64, j * 64 : (j + 1) * 64]
+        ref = torch.linalg.solve_triangular(blk.t(), W_blk.t(), upper=False).t()
+        got = W_blk @ inv2[j]
+        err = (ref - got).abs().max().item()
+        assert err < 1e-4, f"2D preinvert_block64_diag block {j} max_err={err}"
+
+    U3 = torch.stack([U2, U2 * 1.15, U2 * 0.85], dim=0)
+    inv3 = preinvert_block64_diag(U3)
+    assert inv3.shape == (3, K // 64, 64, 64)
+    assert (inv3[0] - inv2).abs().max().item() < 1e-6
+    print(f"  PASS preinvert_block64_diag 2D & 3D batched exactness (K={K})")
+
+    # 2. If CUDA is available, verify bit-exact 0-byte diff vs C99 CPU across all 4 profiles
+    if not torch.cuda.is_available():
+        print("  SKIP CUDA parity (no CUDA device)")
+        return
+
+    strips_cpu = torch.randn(16, 1024, dtype=torch.float32)
+    imp_cpu = torch.rand(16, 1024, dtype=torch.float32) * 3.0 + 0.5
+    strips_gpu = strips_cpu.cuda()
+    imp_gpu = imp_cpu.cuda()
+    for pname in ("rpq_2p5", "rpq_3p0", "rpq_3p5", "rpq_4p0"):
+        for use_imp in (False, True):
+            imp_c = imp_cpu if use_imp else None
+            imp_g = imp_gpu if use_imp else None
+            qf_c, qs_c, p_c = encode_strips(strips_cpu, pname, importance=imp_c, n_starts=2, return_packed=True)
+            qf_g, qs_g, p_g = encode_strips(strips_gpu, pname, importance=imp_g, n_starts=2, return_packed=True)
+            byte_diff = int((p_c != p_g.cpu()).sum().item())
+            s8_diff = int((qs_c != qs_g.cpu()).sum().item())
+            f32_diff = float((qf_c - qf_g.cpu()).abs().max().item())
+            assert byte_diff == 0 and s8_diff == 0 and f32_diff <= 1e-6, (
+                f"CUDA vs CPU mismatch on {pname} imp={use_imp}: "
+                f"byte_diff={byte_diff} s8_diff={s8_diff} f32_diff={f32_diff}"
+            )
+    # 3. End-to-end LDLQ quantize_linear_weight on CUDA with 0-bit reference decode gate
+    W_gpu = torch.randn(128, 256, device="cuda", dtype=torch.float32)
+    res_gpu = quantize_linear_weight(W_gpu, profile="rpq_4p0", hinv_u=U2.cuda(), n_starts=2)
+    ref_prof = ref_dec.PROFILES_V1P1["rpq_4p0"]
+    ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+    qd = res_gpu["q_data"].numpy()
+    qs = res_gpu["q_s8"].numpy()
+    for ni in range(128 // 16):
+        for kj in range(256 // 64):
+            dec = ref_dec.decode_strip_v1p1_s8(qd[ni, kj].tobytes(), ref_prof, ref_tbl)
+            exp = qs[ni * 16 : (ni + 1) * 16, kj * 64 : (kj + 1) * 64].reshape(-1).tolist()
+            assert dec == exp, f"CUDA LDLQ decode mismatch at strip ({ni},{kj})"
+    print("  PASS CUDA fast kernel bit-exact vs C99 CPU (8/8 profile x imp, 0 byte diff) + CUDA LDLQ 0-bit decode")
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -715,7 +783,8 @@ def main() -> int:
     test_7_auto_alloc_and_target_size()
     test_8_ddfse_taps0_bit_identical()
     test_9_ddfse_synthetic_hessian_monotonic()
-    print("=== ALL 9 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_10_preinvert_block64_and_cuda_bit_exact()
+    print("=== ALL 10 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

@@ -11,7 +11,9 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 | `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI (supports `--target-size` and `--allocation-plan`). |
 | `auto_alloc.py` | Target-size parser, S4X Standard (A+) pure-v1.1 adjacent-tier monotonic allocator (`build_aplus_allocation`: Dense+MTP locked at `rpq_4p0`, `0x rht_i8`, adjacent `+0.5 bpw` expert upgrades `down_proj`-first), simple baseline, exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |
 | `routed_hessian.py` | Clean-room S4X Standard (A+) damped Routed-Expert Per-Expert Hessian LDLQ (`damp=0.3`, `>=4*K` shrinkage blending, FP64 block-RHT rotation, vectorized Block-64 LDLQ with `preinvert_block64_diag`, and `-1.0 dB` SQNR guardrail). |
-| `recipes/qwen4_35b_a3b.json` | Verified quantization recipe for `Qwen/Qwen4-35B-A3B` with calibrated units, preserved BF16 tensors, and `80,189`-position KL ablation results. |
+| `sequential_ptq.py` | Clean-room S4X Dense ASR Standard (`seq_fleurs_xq`) layer-by-layer Sequential `X_q` PTQ (`damp=0.05`, `n_starts=4`, per-layer optimal unit, in-place `V Q_rot U^T` error propagation, and optional QEP correction). |
+| `recipes/qwen4_35b_a3b.json` | Verified quantization recipe for `Qwen/Qwen4-35B-A3B` with calibrated units, preserved BF16 tensors, S4X Standard (A+) Routed-H LDLQ, and `80,189`-position KL ablation results. |
+| `recipes/paxa_poopeyasr_50m.json` | Verified S4X Dense ASR Standard (`seq_fleurs_xq`, `28.67 MB`, `0-bit` Pre-Export Gate across `83/83` layers) recipe and OOD + held-out FLEURS benchmarks for `paxalabs/paxa-poopeyasr-50m`. |
 | `test_quantizer.py` | Self-contained CPU verification suite checking table parity, RHT orthogonality, 0-bit mismatch vs `../reference/s4x_ref_decoder_v1p1.py`, SQNR across all 4 profiles, 256 B `.safetensors` alignment, target-size/Knapsack allocation, CLI end-to-end export, DDFSE `taps=0` bit-identical baseline golden gate, and synthetic Hessian `rel_H_err` monotonicity across `taps=0/16/32/60`. |
 | `bench_ddfse_l00.py` | Standalone Qwen4 L00 DDFSE benchmark (dense + routed experts with existing Hessians) reporting `rel_H_err` and wall-clock seconds for `taps=0/16/32/60`, with a `taps=0` baseline bit-identity check. |
 
@@ -59,6 +61,18 @@ Measured end-to-end against BF16 on `klset.json` (`243` prompts, `80,189` assist
 | Simple no-Hessian (`dense 4.0 + experts 3.0`) | `12.767 GiB` (40L) | `0.1395` | `90.79%` | Zero-profiling baseline |
 | Noise-injection Knapsack (`2.5/3.0/3.5/4.0`) | `12.767 GiB` (40L) | `0.1606` | `90.11%` | `-15.13%` (worse; opt-in only) |
 | Uniform `4.0 bpw` (reference) | `16.517 GiB` (40L) | `0.0714` | `93.36%` | Reference (`+3.75 GiB`) |
+
+### Dense ASR Standard (`paxalabs/paxa-poopeyasr-50m`, `seq_fleurs_xq`, `28.67 MB` vs `202.15 MB` FP32)
+
+Layer-by-layer Sequential `X_q` PTQ (`rpq_4p0`, `0x rht_i8`, `FLEURS dev 192` clips, `damp=0.05`, `n_starts=4`, per-layer `opt_unit`, `qep=0.0`, `mean_SQNR = 22.01 dB`, `83/83` layers `0-bit` verified; raw data in `benchmarks/data/poopeyasr_50m_seq_xq_ood_fleurs.json`):
+
+| Benchmark | Clips / Hours | Upstream `FP32` | S4X `4.0 bpw` (`seq_fleurs_xq`) | Delta vs FP32 | Cut Agree / CTC Top-1 / KL |
+|---|---:|---:|---:|---:|---|
+| **OOD: TVSpeech** | `570` / `3.75 h` | `5.373%` CER | `5.389%` CER | `+0.016%` | `99.57%` / `92.93%` / `0.8727` |
+| **OOD: LOTUSDIS `lav123`** | `1,379` / `0.72 h` | `16.749%` CER | `16.770%` CER | `+0.021%` | `99.37%` / `97.18%` / `0.1254` |
+| **OOD: LOTUSDIS `con123`** | `2,000` / `0.96 h` | `14.532%` CER | `14.635%` CER | `+0.103%` | `99.42%` / `97.38%` / `0.1299` |
+| **Held-out: FLEURS TH** | `1,011` / `3.32 h` | `9.852%` CER | `9.859%` CER | `+0.007%` | `99.74%` / `98.77%` / `0.0941` |
+| **Held-out: FLEURS EN** | `200` / `0.54 h` | `20.121%` WER | `20.191%` WER | `+0.070%` | `99.42%` / `93.60%` / `0.6408` |
 
 The CLI outputs:
 - `256 B`-aligned `model.safetensors` (or sharded `model-00001-of-NNNNN.safetensors` + `model.safetensors.index.json`)

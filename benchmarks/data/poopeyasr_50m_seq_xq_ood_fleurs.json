@@ -1,0 +1,559 @@
+{
+  "benchmark": "poopeyasr_50m_seq_xq_ood_fleurs",
+  "date": "2026-12-29",
+  "model": "paxalabs/paxa-poopeyasr-50m",
+  "published_checkpoint": "palmfuture/paxa-poopeyasr-50m-S4X-RPQ-v1.1-4.0bpw",
+  "hardware": "NVIDIA DGX Spark GB10 (sm_121, FP32 compute)",
+  "selected_standard": "seq_fleurs_xq",
+  "ood_ablation": {
+    "fp32": {
+      "tvspeech": {
+        "cer_pct": 5.373,
+        "n_clips": 570,
+        "audio_sec": 13515.0,
+        "elapsed_sec": 11.13,
+        "x_realtime_gpu": 1214.0,
+        "exact_vs_fp32_pct": 100.0,
+        "cut_agree_pct": 100.0,
+        "ctc_kl": 0.0,
+        "ctc_top1_pct": 100.0
+      },
+      "lotusdis_close": {
+        "cer_pct": 16.749,
+        "n_clips": 1379,
+        "audio_sec": 2594.5,
+        "elapsed_sec": 6.37,
+        "x_realtime_gpu": 407.1,
+        "exact_vs_fp32_pct": 100.0,
+        "cut_agree_pct": 100.0,
+        "ctc_kl": 0.0,
+        "ctc_top1_pct": 100.0
+      },
+      "lotusdis_far": {
+        "cer_pct": 14.532,
+        "n_clips": 2000,
+        "audio_sec": 3446.8,
+        "elapsed_sec": 9.1,
+        "x_realtime_gpu": 378.9,
+        "exact_vs_fp32_pct": 100.0,
+        "cut_agree_pct": 100.0,
+        "ctc_kl": 0.0,
+        "ctc_top1_pct": 100.0
+      }
+    },
+    "candidates": {
+      "baseline_aplus_d005_ns4_pl": {
+        "manifest": null,
+        "tvspeech": {
+          "cer_pct": 5.37,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 11.99,
+          "x_realtime_gpu": 1127.2,
+          "exact_vs_fp32_pct": 36.14,
+          "cut_agree_pct": 99.58,
+          "ctc_kl": 0.94969,
+          "ctc_top1_pct": 92.332,
+          "delta_vs_fp32": -0.003
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.814,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.3,
+          "x_realtime_gpu": 279.1,
+          "exact_vs_fp32_pct": 70.7,
+          "cut_agree_pct": 99.362,
+          "ctc_kl": 0.1466,
+          "ctc_top1_pct": 97.123,
+          "delta_vs_fp32": 0.065
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.722,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.22,
+          "x_realtime_gpu": 260.8,
+          "exact_vs_fp32_pct": 75.6,
+          "cut_agree_pct": 99.461,
+          "ctc_kl": 0.0898,
+          "ctc_top1_pct": 97.739,
+          "delta_vs_fp32": 0.19
+        }
+      },
+      "seq_fleurs_xq": {
+        "manifest": {
+          "format_version": "s4x-rpq-v1.1",
+          "quant_method": "s4x-rpq-v1.1",
+          "recipe": "s4x-aplus-seq-fleurs-qep0.0",
+          "mode": "seq",
+          "calib": "fleurs",
+          "n_calib_clips": 192,
+          "qep_alpha": 0.0,
+          "qep_damp": 0.15,
+          "damp_pct": 0.05,
+          "n_starts": 4,
+          "per_layer_unit": true,
+          "source_model": "paxalabs/paxa-poopeyasr-50m",
+          "default_profile": "rpq_4p0",
+          "n_bins": 1024,
+          "rot_block": 128,
+          "non_quantized_dtype": "bfloat16",
+          "mean_rel_h_err": 0.001265,
+          "mean_sqnr_db": 22.01,
+          "pre_export_gate_max_diff": 5.960464477539063e-08,
+          "quantized_layers_count": 83,
+          "quantized_params": 48496640,
+          "total_params": 50531787,
+          "rotation": {
+            "type": "rht_two_sided",
+            "block_size": 128,
+            "use_output_rht": true,
+            "seeds": {
+              "u128": 20261226,
+              "v128": 20261227,
+              "u64": 20261228,
+              "v64": 20261229
+            }
+          },
+          "ignored_layers": [
+            "ch",
+            "cut.l1",
+            "cut.l2",
+            "cut.l3",
+            "dur",
+            "q"
+          ],
+          "elapsed_sec": 117.68,
+          "safetensors_bytes": 28669192
+        },
+        "tvspeech": {
+          "cer_pct": 5.389,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 11.74,
+          "x_realtime_gpu": 1151.6,
+          "exact_vs_fp32_pct": 34.04,
+          "cut_agree_pct": 99.572,
+          "ctc_kl": 0.8727,
+          "ctc_top1_pct": 92.933,
+          "delta_vs_fp32": 0.016
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.77,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.27,
+          "x_realtime_gpu": 279.8,
+          "exact_vs_fp32_pct": 69.91,
+          "cut_agree_pct": 99.37,
+          "ctc_kl": 0.12543,
+          "ctc_top1_pct": 97.184,
+          "delta_vs_fp32": 0.021
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.635,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.12,
+          "x_realtime_gpu": 262.8,
+          "exact_vs_fp32_pct": 75.3,
+          "cut_agree_pct": 99.423,
+          "ctc_kl": 0.12985,
+          "ctc_top1_pct": 97.378,
+          "delta_vs_fp32": 0.103
+        }
+      },
+      "seq_fleurs_qep05": {
+        "manifest": {
+          "format_version": "s4x-rpq-v1.1",
+          "quant_method": "s4x-rpq-v1.1",
+          "recipe": "s4x-aplus-seq-fleurs-qep0.5",
+          "mode": "seq",
+          "calib": "fleurs",
+          "n_calib_clips": 192,
+          "qep_alpha": 0.5,
+          "qep_damp": 0.15,
+          "damp_pct": 0.05,
+          "n_starts": 4,
+          "per_layer_unit": true,
+          "source_model": "paxalabs/paxa-poopeyasr-50m",
+          "default_profile": "rpq_4p0",
+          "n_bins": 1024,
+          "rot_block": 128,
+          "non_quantized_dtype": "bfloat16",
+          "mean_rel_h_err": 0.001264,
+          "mean_sqnr_db": 21.844,
+          "pre_export_gate_max_diff": 1.1920928955078125e-07,
+          "quantized_layers_count": 83,
+          "quantized_params": 48496640,
+          "total_params": 50531787,
+          "rotation": {
+            "type": "rht_two_sided",
+            "block_size": 128,
+            "use_output_rht": true,
+            "seeds": {
+              "u128": 20261226,
+              "v128": 20261227,
+              "u64": 20261228,
+              "v64": 20261229
+            }
+          },
+          "ignored_layers": [
+            "ch",
+            "cut.l1",
+            "cut.l2",
+            "cut.l3",
+            "dur",
+            "q"
+          ],
+          "elapsed_sec": 119.63,
+          "safetensors_bytes": 28669192
+        },
+        "tvspeech": {
+          "cer_pct": 5.411,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 11.95,
+          "x_realtime_gpu": 1130.8,
+          "exact_vs_fp32_pct": 36.67,
+          "cut_agree_pct": 99.626,
+          "ctc_kl": 1.17207,
+          "ctc_top1_pct": 90.828,
+          "delta_vs_fp32": 0.038
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.784,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.17,
+          "x_realtime_gpu": 282.9,
+          "exact_vs_fp32_pct": 72.44,
+          "cut_agree_pct": 99.468,
+          "ctc_kl": 0.1011,
+          "ctc_top1_pct": 97.552,
+          "delta_vs_fp32": 0.035
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.599,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.31,
+          "x_realtime_gpu": 259.1,
+          "exact_vs_fp32_pct": 75.45,
+          "cut_agree_pct": 99.509,
+          "ctc_kl": 0.09772,
+          "ctc_top1_pct": 97.606,
+          "delta_vs_fp32": 0.067
+        }
+      },
+      "static_mixed": {
+        "manifest": {
+          "format_version": "s4x-rpq-v1.1",
+          "quant_method": "s4x-rpq-v1.1",
+          "recipe": "s4x-aplus-static-mixed-qep0.0",
+          "mode": "static",
+          "calib": "mixed",
+          "n_calib_clips": 769,
+          "qep_alpha": 0.0,
+          "qep_damp": 0.15,
+          "damp_pct": 0.05,
+          "n_starts": 4,
+          "per_layer_unit": true,
+          "source_model": "paxalabs/paxa-poopeyasr-50m",
+          "default_profile": "rpq_4p0",
+          "n_bins": 1024,
+          "rot_block": 128,
+          "non_quantized_dtype": "bfloat16",
+          "mean_rel_h_err": 0.001325,
+          "mean_sqnr_db": 22.119,
+          "pre_export_gate_max_diff": 5.960464477539063e-08,
+          "quantized_layers_count": 83,
+          "quantized_params": 48496640,
+          "total_params": 50531787,
+          "rotation": {
+            "type": "rht_two_sided",
+            "block_size": 128,
+            "use_output_rht": true,
+            "seeds": {
+              "u128": 20261226,
+              "v128": 20261227,
+              "u64": 20261228,
+              "v64": 20261229
+            }
+          },
+          "ignored_layers": [
+            "ch",
+            "cut.l1",
+            "cut.l2",
+            "cut.l3",
+            "dur",
+            "q"
+          ],
+          "elapsed_sec": 137.65,
+          "safetensors_bytes": 28669192
+        },
+        "tvspeech": {
+          "cer_pct": 5.406,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 11.78,
+          "x_realtime_gpu": 1147.3,
+          "exact_vs_fp32_pct": 35.26,
+          "cut_agree_pct": 99.6,
+          "ctc_kl": 1.01392,
+          "ctc_top1_pct": 91.853,
+          "delta_vs_fp32": 0.033
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.765,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.16,
+          "x_realtime_gpu": 283.4,
+          "exact_vs_fp32_pct": 72.08,
+          "cut_agree_pct": 99.43,
+          "ctc_kl": 0.12198,
+          "ctc_top1_pct": 97.358,
+          "delta_vs_fp32": 0.016
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.77,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.32,
+          "x_realtime_gpu": 258.8,
+          "exact_vs_fp32_pct": 76.8,
+          "cut_agree_pct": 99.435,
+          "ctc_kl": 0.1408,
+          "ctc_top1_pct": 97.376,
+          "delta_vs_fp32": 0.238
+        }
+      },
+      "seq_mixed_xq": {
+        "manifest": {
+          "format_version": "s4x-rpq-v1.1",
+          "quant_method": "s4x-rpq-v1.1",
+          "recipe": "s4x-aplus-seq-mixed-qep0.0",
+          "mode": "seq",
+          "calib": "mixed",
+          "n_calib_clips": 769,
+          "qep_alpha": 0.0,
+          "qep_damp": 0.15,
+          "damp_pct": 0.05,
+          "n_starts": 4,
+          "per_layer_unit": true,
+          "source_model": "paxalabs/paxa-poopeyasr-50m",
+          "default_profile": "rpq_4p0",
+          "n_bins": 1024,
+          "rot_block": 128,
+          "non_quantized_dtype": "bfloat16",
+          "mean_rel_h_err": 0.001325,
+          "mean_sqnr_db": 22.118,
+          "pre_export_gate_max_diff": 5.960464477539063e-08,
+          "quantized_layers_count": 83,
+          "quantized_params": 48496640,
+          "total_params": 50531787,
+          "rotation": {
+            "type": "rht_two_sided",
+            "block_size": 128,
+            "use_output_rht": true,
+            "seeds": {
+              "u128": 20261226,
+              "v128": 20261227,
+              "u64": 20261228,
+              "v64": 20261229
+            }
+          },
+          "ignored_layers": [
+            "ch",
+            "cut.l1",
+            "cut.l2",
+            "cut.l3",
+            "dur",
+            "q"
+          ],
+          "elapsed_sec": 341.87,
+          "safetensors_bytes": 28669192
+        },
+        "tvspeech": {
+          "cer_pct": 5.433,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 11.79,
+          "x_realtime_gpu": 1145.9,
+          "exact_vs_fp32_pct": 35.79,
+          "cut_agree_pct": 99.604,
+          "ctc_kl": 1.21499,
+          "ctc_top1_pct": 90.646,
+          "delta_vs_fp32": 0.06
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.805,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.23,
+          "x_realtime_gpu": 281.1,
+          "exact_vs_fp32_pct": 71.57,
+          "cut_agree_pct": 99.395,
+          "ctc_kl": 0.09122,
+          "ctc_top1_pct": 97.803,
+          "delta_vs_fp32": 0.056
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.75,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.34,
+          "x_realtime_gpu": 258.4,
+          "exact_vs_fp32_pct": 76.95,
+          "cut_agree_pct": 99.442,
+          "ctc_kl": 0.09803,
+          "ctc_top1_pct": 97.709,
+          "delta_vs_fp32": 0.218
+        }
+      },
+      "seq_mixed_qep05": {
+        "manifest": {
+          "format_version": "s4x-rpq-v1.1",
+          "quant_method": "s4x-rpq-v1.1",
+          "recipe": "s4x-aplus-seq-mixed-qep0.5",
+          "mode": "seq",
+          "calib": "mixed",
+          "n_calib_clips": 769,
+          "qep_alpha": 0.5,
+          "qep_damp": 0.15,
+          "damp_pct": 0.05,
+          "n_starts": 4,
+          "per_layer_unit": true,
+          "source_model": "paxalabs/paxa-poopeyasr-50m",
+          "default_profile": "rpq_4p0",
+          "n_bins": 1024,
+          "rot_block": 128,
+          "non_quantized_dtype": "bfloat16",
+          "mean_rel_h_err": 0.001322,
+          "mean_sqnr_db": 21.972,
+          "pre_export_gate_max_diff": 5.960464477539063e-08,
+          "quantized_layers_count": 83,
+          "quantized_params": 48496640,
+          "total_params": 50531787,
+          "rotation": {
+            "type": "rht_two_sided",
+            "block_size": 128,
+            "use_output_rht": true,
+            "seeds": {
+              "u128": 20261226,
+              "v128": 20261227,
+              "u64": 20261228,
+              "v64": 20261229
+            }
+          },
+          "ignored_layers": [
+            "ch",
+            "cut.l1",
+            "cut.l2",
+            "cut.l3",
+            "dur",
+            "q"
+          ],
+          "elapsed_sec": 365.22,
+          "safetensors_bytes": 28669192
+        },
+        "tvspeech": {
+          "cer_pct": 5.386,
+          "n_clips": 570,
+          "audio_sec": 13515.0,
+          "elapsed_sec": 12.3,
+          "x_realtime_gpu": 1098.8,
+          "exact_vs_fp32_pct": 38.77,
+          "cut_agree_pct": 99.647,
+          "ctc_kl": 0.82931,
+          "ctc_top1_pct": 93.256,
+          "delta_vs_fp32": 0.013
+        },
+        "lotusdis_close": {
+          "cer_pct": 16.757,
+          "n_clips": 1379,
+          "audio_sec": 2594.5,
+          "elapsed_sec": 9.29,
+          "x_realtime_gpu": 279.4,
+          "exact_vs_fp32_pct": 73.68,
+          "cut_agree_pct": 99.44,
+          "ctc_kl": 0.08777,
+          "ctc_top1_pct": 97.773,
+          "delta_vs_fp32": 0.008
+        },
+        "lotusdis_far": {
+          "cer_pct": 14.71,
+          "n_clips": 2000,
+          "audio_sec": 3446.8,
+          "elapsed_sec": 13.32,
+          "x_realtime_gpu": 258.8,
+          "exact_vs_fp32_pct": 77.4,
+          "cut_agree_pct": 99.492,
+          "ctc_kl": 0.08067,
+          "ctc_top1_pct": 97.912,
+          "delta_vs_fp32": 0.178
+        }
+      }
+    }
+  },
+  "heldout_fleurs_test": {
+    "fp32": {
+      "th": {
+        "metric": "CER",
+        "score_pct": 9.852,
+        "n_clips": 1011,
+        "audio_sec": 11964.2,
+        "elapsed_sec": 10.63,
+        "x_realtime_gpu": 1125.8,
+        "exact_vs_fp32_pct": 100.0,
+        "cut_agree_pct": 100.0,
+        "ctc_kl": 0.0,
+        "ctc_top1_pct": 100.0,
+        "ctc_aligned_frames": 0
+      },
+      "en": {
+        "metric": "WER",
+        "score_pct": 20.121,
+        "n_clips": 200,
+        "audio_sec": 1937.8,
+        "elapsed_sec": 1.47,
+        "x_realtime_gpu": 1320.2,
+        "exact_vs_fp32_pct": 100.0,
+        "cut_agree_pct": 100.0,
+        "ctc_kl": 0.0,
+        "ctc_top1_pct": 100.0,
+        "ctc_aligned_frames": 0
+      }
+    },
+    "seq_fleurs_xq": {
+      "th": {
+        "metric": "CER",
+        "score_pct": 9.859,
+        "n_clips": 1011,
+        "audio_sec": 11964.2,
+        "elapsed_sec": 12.54,
+        "x_realtime_gpu": 954.3,
+        "exact_vs_fp32_pct": 68.25,
+        "cut_agree_pct": 99.735,
+        "ctc_kl": 0.0941,
+        "ctc_top1_pct": 98.768,
+        "ctc_aligned_frames": 200096
+      },
+      "en": {
+        "metric": "WER",
+        "score_pct": 20.191,
+        "n_clips": 200,
+        "audio_sec": 1937.8,
+        "elapsed_sec": 1.81,
+        "x_realtime_gpu": 1073.2,
+        "exact_vs_fp32_pct": 43.5,
+        "cut_agree_pct": 99.418,
+        "ctc_kl": 0.64079,
+        "ctc_top1_pct": 93.604,
+        "ctc_aligned_frames": 20356
+      }
+    }
+  }
+}

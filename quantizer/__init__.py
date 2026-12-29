@@ -49,6 +49,13 @@ from .routed_hessian import (
     rotate_3d_batch,
     rotate_hessian_f64,
 )
+from .sequential_ptq import (
+    accumulate_rotated_hessian,
+    apply_qep_correction,
+    compute_damped_hinv_upper_f64,
+    dequantize_rotated_weight,
+    quantize_linear_sequential_xq,
+)
 
 __all__ = [
     "PROFILES",
@@ -90,4 +97,9 @@ __all__ = [
     "quantize_routed_experts_ldlq",
     "rotate_3d_batch",
     "rotate_hessian_f64",
+    "accumulate_rotated_hessian",
+    "apply_qep_correction",
+    "compute_damped_hinv_upper_f64",
+    "dequantize_rotated_weight",
+    "quantize_linear_sequential_xq",
 ]

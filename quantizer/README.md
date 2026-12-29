@@ -6,7 +6,7 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 
 | File | Description |
 |---|---|
-| `s4x_trellis_encoder.py` | Standalone Viterbi trellis encoder (`V = 4`, `L = 14`, `H1` hash), exact symmetric `int8` quantile tables (`256 B` / `1,024 B`), two-sided `RHT-128` (`xorshift32` seeds `u128=20261226`, `v128=20261227`), and `16x64` strip packing across all 4 profiles. Supports CUDA (PyTorch inline kernel), fast C99 CPU (`ctypes`), and pure-Python fallback. |
+| `s4x_trellis_encoder.py` | Standalone Viterbi trellis encoder (`V = 4`, `L = 14`, `H1` hash), exact symmetric `int8` quantile tables (`256 B` / `1,024 B`), two-sided `RHT-128` (`xorshift32` seeds `u128=20261226`, `v128=20261227`), and `16x64` strip packing across all 4 profiles. Supports bit-exact fast CUDA (`bf_lut` double-buffering, `float4` warp-cooperative reductions, `__stcs` backpointers, dynamic `smem_mode` for `sm_86`/`sm_121` 99 KiB SMEM, batched `preinvert_block64_diag`), fast C99 CPU (`ctypes`), and pure-Python fallback. |
 | `s4x_exporter.py` | Strict `256 B`-aligned `.safetensors` writer (`__s4x_align_pad_*` + header alignment padding), verifier, sharder, `s4x_manifest.json` generator, per-row symmetric `INT8` embedding quantizer (`weight_i8` + `scale_f32`), and `config.json` updater. |
 | `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI (supports `--target-size` and `--allocation-plan`). |
 | `auto_alloc.py` | Target-size parser, zero-profiling default mixed-rate allocator (`dense rpq_4p0` + uniform/adjacent `routed_experts`), optional exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |

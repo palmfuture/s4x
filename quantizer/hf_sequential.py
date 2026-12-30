@@ -1098,11 +1098,22 @@ def quantize_hf_sequential_xq(
     use_nvme_xq = bool(nvme_xq or low_memory)
     use_disk_streaming = bool((disk_streaming or low_memory) and model_obj is None)
 
+    compute_devices: List[Any] = [dev]
+    if (
+        use_low_vram
+        and dev.type == "cuda"
+        and device in ("auto", "cuda")
+        and torch.cuda.is_available()
+        and torch.cuda.device_count() > 1
+    ):
+        compute_devices = [torch.device(f"cuda:{i}") for i in range(torch.cuda.device_count())]
+
     if use_low_vram and torch.cuda.is_available() and dev.type == "cuda":
-        try:
-            torch.cuda.reset_peak_memory_stats(dev)
-        except Exception:
-            pass
+        for cd in compute_devices:
+            try:
+                torch.cuda.reset_peak_memory_stats(cd)
+            except Exception:
+                pass
 
     # 1. Load model on CPU (or meta-device DiskStreamingHFModel in --low-memory / --disk-streaming mode)
     model_dir: Optional[Path] = None
@@ -1177,11 +1188,14 @@ def quantize_hf_sequential_xq(
     layers_prefix, layers = find_transformer_layers(model, layers_path=layers_path)
     num_layers = len(layers)
     mode_tag = (
-        f"low_memory(row_chunk={row_chunk}, disk_stream={use_disk_streaming}, nvme_xq={use_nvme_xq})"
+        f"low_memory(row_chunk={row_chunk}, disk_stream={use_disk_streaming}, nvme_xq={use_nvme_xq}, gpus={len(compute_devices)})"
         if (use_low_vram or use_disk_streaming or use_nvme_xq)
         else "standard"
     )
-    _log(f"[MODEL] Discovered {num_layers} transformer layers at `{layers_prefix}` | device={dev} | mode={mode_tag}")
+    _log(
+        f"[MODEL] Discovered {num_layers} transformer layers at `{layers_prefix}` | "
+        f"device={dev} | compute_devices={[str(d) for d in compute_devices]} | mode={mode_tag}"
+    )
 
     # 2. Build calibration tokens & fingerprint
     m_cfg = getattr(model, "config", None)
@@ -1741,6 +1755,7 @@ def quantize_hf_sequential_xq(
                         low_vram=True,
                         row_chunk=row_chunk,
                         compute_device=dev,
+                        compute_devices=compute_devices,
                         return_w_rot=False,
                     )
 

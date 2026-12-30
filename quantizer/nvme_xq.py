@@ -87,7 +87,11 @@ def get_process_mem_gib() -> Tuple[float, float, float]:
         pass
     if torch is not None and torch.cuda.is_available():
         try:
-            cuda_peak_gib = float(torch.cuda.max_memory_allocated()) / float(1024 ** 3)
+            n_gpu = torch.cuda.device_count()
+            cuda_peak_gib = max(
+                float(torch.cuda.max_memory_allocated(i)) / float(1024 ** 3)
+                for i in range(max(1, n_gpu))
+            )
         except Exception:
             pass
     return rss_gib, avail_gib, cuda_peak_gib

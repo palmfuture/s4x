@@ -1171,6 +1171,160 @@ def test_13_cli_subcommands_int8_and_resumable_sequential_xq() -> None:
         print("  PASS Dense Sequential X_q pause+resume (0-bit identical, rolling=1 file, --keep-xq OK) + MoE A+ int8_per_row OK")
 
 
+def test_14_low_memory_streaming_and_nvme_xq_0bit_parity() -> None:
+    print("[Test 14] Phase 1+2 --low-memory (CPU FP64 Cholesky, Row/Col LDLQ, NVMe X_q) 0-bit parity")
+    try:
+        import torch
+        import torch.nn as nn
+    except ImportError:
+        print("  SKIP (PyTorch not installed in this environment)")
+        return
+
+    from hf_sequential import quantize_hf_sequential_xq
+    from sequential_ptq import compute_damped_hinv_upper_f64, compute_damped_hinv_upper_f64_cpu_lowmem
+    from xq_checkpoint import DEFAULT_CKPT_SUBDIR
+
+    # 1. Exact parity of CPU low-mem FP64 Cholesky & Row-Chunked/Col-Streaming LDLQ
+    torch.manual_seed(20261231)
+    N, K = 256, 192
+    w = torch.randn(N, K, dtype=torch.float32) * 0.05
+    x = torch.randn(64, K, dtype=torch.float32)
+    h_raw = (x.t() @ x).to(torch.float64) / 64.0
+    hinv_std, dead_std = compute_damped_hinv_upper_f64(h_raw, damp_pct=0.05)
+    hinv_lm, dead_lm = compute_damped_hinv_upper_f64_cpu_lowmem(h_raw.clone(), damp_pct=0.05, consume_input=True)
+    assert torch.equal(dead_std, dead_lm)
+    assert torch.allclose(hinv_std, hinv_lm, rtol=1e-6, atol=1e-7), (
+        f"CPU low-mem FP64 Cholesky diff: max={(hinv_std - hinv_lm).abs().max().item()}"
+    )
+
+    rht = TwoSidedRHT(device="cpu")
+    res_std = quantize_linear_weight(w, profile="rpq_2p5", rht=rht, n_starts=1, apply_rht=True, hinv_u=hinv_std, dead_cols=dead_std)
+    res_lm = quantize_linear_weight(
+        w, profile="rpq_2p5", rht=rht, n_starts=1, apply_rht=True,
+        hinv_u=hinv_lm, dead_cols=dead_lm, low_vram=True, row_chunk=128, compute_device="cpu", return_w_rot=False,
+    )
+    assert torch.equal(res_std["q_data"], res_lm["q_data"]), "Low-VRAM row/col streaming q_data mismatch vs standard!"
+    assert torch.equal(res_std["q_s8"], res_lm["q_s8"]), "Low-VRAM row/col streaming q_s8 mismatch vs standard!"
+    assert torch.allclose(res_std["s_row_eff"], res_lm["s_row_eff"], rtol=0.0, atol=1e-7)
+
+    # 2. End-to-end Sequential X_q Dense model: standard vs --low-memory (NVMe X_q + shared CPU H + pause/resume)
+    class _DummySharedBlock(nn.Module):
+        def __init__(self, d: int = 128, inter: int = 256) -> None:
+            super().__init__()
+            self.ln1 = nn.LayerNorm(d)
+            self.self_attn = nn.Module()
+            self.self_attn.q_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.k_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.v_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.ln2 = nn.LayerNorm(d)
+            self.mlp = nn.Module()
+            self.mlp.gate_proj = nn.Linear(d, inter, bias=False)
+            self.mlp.up_proj = nn.Linear(d, inter, bias=False)
+            self.mlp.down_proj = nn.Linear(inter, d, bias=False)
+
+        def forward(self, x: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.ln1(x)
+            # q/k/v share the EXACT same input tensor h
+            q = self.self_attn.q_proj(h)
+            k = self.self_attn.k_proj(h)
+            v = self.self_attn.v_proj(h)
+            x = x + self.self_attn.o_proj((q + k + v) * 0.33)
+            h2 = self.ln2(x)
+            # gate/up share the EXACT same input tensor h2
+            g = torch.nn.functional.silu(self.mlp.gate_proj(h2)) * self.mlp.up_proj(h2)
+            return x + self.mlp.down_proj(g)
+
+    class _DummyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed_tokens = nn.Embedding(64, 128)
+            self.model.layers = nn.ModuleList([_DummySharedBlock(128, 256) for _ in range(3)])
+            self.model.norm = nn.LayerNorm(128)
+            self.lm_head = nn.Linear(128, 64, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.model.embed_tokens(input_ids)
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        torch.manual_seed(4242)
+        calib_ids = torch.randint(0, 64, (4, 16), dtype=torch.long)
+
+        torch.manual_seed(777)
+        m_std = _DummyModel()
+        torch.manual_seed(777)
+        m_lm1 = _DummyModel()
+        torch.manual_seed(777)
+        m_lm2 = _DummyModel()
+
+        out_std = Path(tmp) / "std"
+        out_lm = Path(tmp) / "lowmem"
+
+        quantize_hf_sequential_xq(
+            "dummy-lm", str(out_std), model_obj=m_std, calib_ids=calib_ids,
+            profile="rpq_2p5", device="cpu", n_starts=1, xq_dtype="fp32",
+            int8_modules=["k_proj", "v_proj"], low_memory=False, quiet=True,
+        )
+        # Pause after L0 in low_memory mode (NVMe binary X_q), then resume to completion!
+        p_res = quantize_hf_sequential_xq(
+            "dummy-lm", str(out_lm), model_obj=m_lm1, calib_ids=calib_ids,
+            profile="rpq_2p5", device="cpu", n_starts=1, xq_dtype="fp32",
+            int8_modules=["k_proj", "v_proj"], low_memory=True, row_chunk=128,
+            stop_after_layer=0, quiet=True,
+        )
+        assert p_res["status"] == "paused" and p_res["next_layer_idx"] == 1
+        bins = list((out_lm / DEFAULT_CKPT_SUBDIR).glob("xq_L*.bin"))
+        assert len(bins) == 1 and bins[0].name == "xq_L0001.bin", f"Expected rolling xq_L0001.bin, got {bins}"
+        assert cli_main(["status", str(out_lm)]) == 0
+
+        r_res = quantize_hf_sequential_xq(
+            "dummy-lm", str(out_lm), model_obj=m_lm2, calib_ids=calib_ids,
+            profile="rpq_2p5", device="cpu", n_starts=1, xq_dtype="fp32",
+            int8_modules=["k_proj", "v_proj"], low_memory=True, row_chunk=128,
+            resume=True, quiet=True,
+        )
+        assert r_res["status"] == "completed"
+        assert not (out_lm / DEFAULT_CKPT_SUBDIR).exists()
+
+        t_std, _ = read_safetensors_file(out_std / "model.safetensors")
+        t_lm, _ = read_safetensors_file(out_lm / "model.safetensors")
+        assert set(t_std.keys()) == set(t_lm.keys())
+        for k in sorted(t_std.keys()):
+            if k.endswith(".q_data"):
+                assert t_std[k].data == t_lm[k].data, f"Low-memory q_data mismatch on {k}!"
+        assert cli_main(["verify", str(out_lm)]) == 0
+
+        # If CUDA is available, also prove GPU standard vs GPU --low-memory 0-bit parity!
+        if torch.cuda.is_available():
+            torch.manual_seed(777)
+            m_g_std = _DummyModel()
+            torch.manual_seed(777)
+            m_g_lm = _DummyModel()
+            out_g_std = Path(tmp) / "g_std"
+            out_g_lm = Path(tmp) / "g_lm"
+            quantize_hf_sequential_xq(
+                "dummy-lm-gpu", str(out_g_std), model_obj=m_g_std, calib_ids=calib_ids,
+                profile="rpq_2p5", device="cuda", n_starts=1, xq_dtype="fp32",
+                int8_modules=["k_proj", "v_proj"], low_memory=False, quiet=True,
+            )
+            quantize_hf_sequential_xq(
+                "dummy-lm-gpu", str(out_g_lm), model_obj=m_g_lm, calib_ids=calib_ids,
+                profile="rpq_2p5", device="cuda", n_starts=1, xq_dtype="fp32",
+                int8_modules=["k_proj", "v_proj"], low_memory=True, row_chunk=128, quiet=True,
+            )
+            tg_std, _ = read_safetensors_file(out_g_std / "model.safetensors")
+            tg_lm, _ = read_safetensors_file(out_g_lm / "model.safetensors")
+            for k in sorted(tg_std.keys()):
+                if k.endswith(".q_data"):
+                    assert tg_std[k].data == tg_lm[k].data, f"GPU low-memory q_data mismatch on {k}!"
+            print("  PASS CUDA GPU standard vs --low-memory: 0-bit identical q_data across all layers!")
+        print("  PASS --low-memory (CPU FP64 Cholesky + Row/Col LDLQ + Shared H + NVMe X_q pause/resume): 0-bit identical!")
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -1186,7 +1340,8 @@ def main() -> int:
     test_11_aplus_allocator_and_routed_h_ldlq()
     test_12_sequential_xq_ptq_and_recipes()
     test_13_cli_subcommands_int8_and_resumable_sequential_xq()
-    print("=== ALL 13 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_14_low_memory_streaming_and_nvme_xq_0bit_parity()
+    print("=== ALL 14 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

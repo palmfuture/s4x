@@ -757,6 +757,31 @@ def _add_quantize_arguments(parser: argparse.ArgumentParser, default_mode: str =
     )
     seq_grp.add_argument("--chunk-experts", type=int, default=32, help="Expert batch chunk size for 3D MoE LDLQ (default: 32).")
     seq_grp.add_argument(
+        "--low-memory",
+        action="store_true",
+        help=(
+            "Enable exact 0-bit-parity low-memory mode (VRAM < 12 GB, RAM < 32 GB for 30B-70B+): "
+            "Disk-Streaming meta loader + NVMe-backed X_q + shared CPU FP64 Hessian + CPU FP64 Cholesky + "
+            "row-chunked/column-strip streaming LDLQ."
+        ),
+    )
+    seq_grp.add_argument(
+        "--row-chunk",
+        type=int,
+        default=1024,
+        help="Output rows per GPU chunk in --low-memory LDLQ/Viterbi mode (multiple of 128; default: 1024).",
+    )
+    seq_grp.add_argument(
+        "--disk-streaming",
+        action="store_true",
+        help="Load model skeleton on meta device and stream 1 layer at a time from .safetensors (auto-enabled by --low-memory).",
+    )
+    seq_grp.add_argument(
+        "--nvme-xq",
+        action="store_true",
+        help="Store Sequential X_q activations in double-buffered NVMe binary files instead of RAM (auto-enabled by --low-memory).",
+    )
+    seq_grp.add_argument(
         "--xq-dir",
         default=None,
         help=f"Directory for rolling X_q checkpoints (default: <output>/{DEFAULT_CKPT_SUBDIR}).",
@@ -889,6 +914,10 @@ def _dispatch_quantize(args: argparse.Namespace) -> int:
             fallback_damp=args.fallback_damp,
             cholesky_precision=args.cholesky_precision,
             chunk_experts=args.chunk_experts,
+            low_memory=args.low_memory,
+            row_chunk=args.row_chunk,
+            disk_streaming=args.disk_streaming,
+            nvme_xq=args.nvme_xq,
             calib_data=(args.calib_data or "wikitext"),
             n_seqs=args.n_seqs,
             seq_len=args.seq_len,

@@ -2020,6 +2020,10 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
     size_t smem = (size_t)(2 * S + n_bins + 3 * 1024) * sizeof(float);
     uint8_t* p_ptr = return_packed ? packed_out.data_ptr<uint8_t>() : nullptr;
 
+    int dev_id = strips_in.device().index();
+    int max_regs_per_block = 65536;
+    cudaDeviceGetAttribute(&max_regs_per_block, cudaDevAttrMaxRegistersPerBlock, dev_id);
+
     auto launch = [&](auto K_t, auto F_t, auto NB_t) {
         constexpr int K = decltype(K_t)::value;
         constexpr int F = decltype(F_t)::value;
@@ -2029,7 +2033,21 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
             cudaFuncAttributeMaxDynamicSharedMemorySize,
             (int)smem
         );
-        s4x_v1p1_viterbi_ddfse_kernel<K, F, NB><<<grid, threads, smem>>>(
+        cudaFuncAttributes fattr{};
+        int launch_threads = threads;
+        if (cudaFuncGetAttributes(&fattr, s4x_v1p1_viterbi_ddfse_kernel<K, F, NB>) == cudaSuccess) {
+            int max_t = fattr.maxThreadsPerBlock;
+            if (fattr.numRegs > 0 && max_regs_per_block > 0) {
+                int reg_t = (max_regs_per_block / fattr.numRegs) & ~31;
+                if (reg_t >= 32 && reg_t < max_t) max_t = reg_t;
+            }
+            if (max_t < launch_threads) {
+                int p2 = 32;
+                while ((p2 << 1) <= max_t) p2 <<= 1;
+                launch_threads = p2;
+            }
+        }
+        s4x_v1p1_viterbi_ddfse_kernel<K, F, NB><<<grid, launch_threads, smem>>>(
             strips_in.data_ptr<float>(),
             imp_ptr,
             tbl_s8.data_ptr<int8_t>(),
@@ -2044,6 +2062,8 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
             n_starts,
             ddfse_taps
         );
+        cudaError_t kerr = cudaGetLastError();
+        TORCH_CHECK(kerr == cudaSuccess, "s4x_v1p1_viterbi_ddfse_kernel launch failed: ", cudaGetErrorString(kerr));
     };
 
     if      (k_c == 2 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
@@ -2093,8 +2113,10 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
     int dev_id = strips_in.device().index();
     int sm_count = 48;
     int max_optin_smem = 49152;
+    int max_regs_per_block = 65536;
     cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, dev_id);
     cudaDeviceGetAttribute(&max_optin_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_id);
+    cudaDeviceGetAttribute(&max_regs_per_block, cudaDevAttrMaxRegistersPerBlock, dev_id);
 
     int S = 1 << 14;
     int M = S >> k_c;
@@ -2139,7 +2161,21 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
             );
             TORCH_CHECK(attr_err == cudaSuccess, "cudaFuncSetAttribute failed: ", cudaGetErrorString(attr_err));
         }
-        s4x_v1p1_viterbi_kernel<K, F, NB, HI><<<grid, threads, smem>>>(
+        cudaFuncAttributes fattr{};
+        int launch_threads = threads;
+        if (cudaFuncGetAttributes(&fattr, s4x_v1p1_viterbi_kernel<K, F, NB, HI>) == cudaSuccess) {
+            int max_t = fattr.maxThreadsPerBlock;
+            if (fattr.numRegs > 0 && max_regs_per_block > 0) {
+                int reg_t = (max_regs_per_block / fattr.numRegs) & ~31;
+                if (reg_t >= 32 && reg_t < max_t) max_t = reg_t;
+            }
+            if (max_t < launch_threads) {
+                int p2 = 32;
+                while ((p2 << 1) <= max_t) p2 <<= 1;
+                launch_threads = p2;
+            }
+        }
+        s4x_v1p1_viterbi_kernel<K, F, NB, HI><<<grid, launch_threads, smem>>>(
             strips_in.data_ptr<float>(),
             imp_ptr,
             tbl_s8.data_ptr<int8_t>(),
@@ -2213,7 +2249,7 @@ def _get_cuda_ext() -> Any:
         sm = major * 10 + minor
         arch_flag = f"-gencode=arch=compute_{sm},code=sm_{sm}"
         _CUDA_EXT = load_inline(
-            name=f"s4x_rpq_v1p1_cuda_ext_v2_sm{sm}",
+            name=f"s4x_rpq_v1p1_cuda_ext_v3_sm{sm}",
             cpp_sources=_CPP_SRC,
             cuda_sources=_CUDA_SRC,
             functions=["s4x_v1p1_cuda_encode_strips", "s4x_v1p1_cuda_encode_strips_ddfse"],
@@ -2794,6 +2830,10 @@ def quantize_linear_weight(
     row_importance: Any = None,
     calibrate: bool = False,
     ddfse_taps: int = 0,
+    low_vram: bool = False,
+    row_chunk: int = 1024,
+    compute_device: Any = None,
+    return_w_rot: bool = True,
 ) -> Dict[str, Any]:
     """
     Quantize a 2D linear weight matrix W of shape [N, K] into S4X-RPQ v1.1 strips.
@@ -2802,12 +2842,19 @@ def quantize_linear_weight(
       - N % 16 == 0 and K % 64 == 0
       - When apply_rht=True: N and K divisible by 128 (or fallback 64)
 
+    When ``low_vram=True`` (PyTorch backend), executes bit-exact Row-Chunked +
+    Column-Strip Streaming LDLQ:
+      - ``w`` and ``hinv_u`` may reside on CPU while Viterbi + block updates run on
+        ``compute_device`` (default: ``w.device``).
+      - Only ``[row_chunk, K]`` of weights and ``[64, K-i2]`` of ``hinv_u`` ever reside
+        on GPU at once (< 300 MiB even for K=53,248), with 0-bit parity vs full-GPU mode.
+
     Returns a dictionary containing:
       - q_data    : uint8[N/16, K/64, strip_bytes] packed strips
       - s_row_eff : float32[N] effective per-row scale (= s_row * unit)
       - q_s8      : int8[N, K] exact decoded quantized weights in rotated space
       - q_rot     : float32[N, K] exact dequantized rotated weight (= float32(q_s8) * s_row_eff[:, None])
-      - w_rot     : float32[N, K] target rotated weight V^T W U
+      - w_rot     : float32[N, K] target rotated weight V^T W U (or None when return_w_rot=False)
       - unit      : float unit scale used
       - sqnr_db   : float reconstruction SQNR in rotated space (dB)
       - profile   : ProfileSpec
@@ -2828,6 +2875,151 @@ def quantize_linear_weight(
         if N % STRIP_ROWS != 0 or K % STRIP_COLS != 0:
             raise ValueError(f"Weight shape {(N, K)} must be a multiple of ({STRIP_ROWS}, {STRIP_COLS})")
         nt, kt = N // STRIP_ROWS, K // STRIP_COLS
+
+        if low_vram:
+            dev = torch.device(compute_device) if compute_device is not None else w.device
+            rot = rht if rht is not None else TwoSidedRHT(device=dev)
+            bs_out = rot._select_block_size(N) if apply_rht else STRIP_ROWS
+            bs_in = rot._select_block_size(K) if apply_rht else STRIP_COLS
+            # Align row_chunk to lcm(bs_out, 16) so output RHT-128/64 blocks are 100% bit-exact
+            row_align = bs_out if (bs_out % STRIP_ROWS == 0) else (bs_out * STRIP_ROWS)
+            rc_eff = max(row_align, (int(row_chunk) // row_align) * row_align)
+            if calibrate:
+                # Ensure calibration slice (first min(nt, 32)*16 rows = <= 512 rows) lies inside chunk 0
+                min_cal_rows = ((min(nt, 32) * STRIP_ROWS + row_align - 1) // row_align) * row_align
+                rc_eff = max(rc_eff, min_cal_rows)
+
+            q_data = torch.empty((nt, kt, prof.strip_bytes), device="cpu", dtype=torch.uint8)
+            q_s8_mat = torch.empty((N, K), device="cpu", dtype=torch.int8)
+            s_row_cpu = torch.empty((N,), device="cpu", dtype=torch.float32)
+            w_rot_out = torch.empty((N, K), device="cpu", dtype=torch.float32) if return_w_rot else None
+
+            hinv_u_cpu = None
+            hinv1_inv_cpu = None
+            if hinv_u is not None:
+                if isinstance(hinv_u, torch.Tensor):
+                    hinv_u_cpu = hinv_u.detach().to(device="cpu", dtype=torch.float32)
+                else:
+                    hinv_u_cpu = torch.as_tensor(hinv_u, device="cpu", dtype=torch.float32)
+                # Pre-invert only the 64x64 diagonal blocks on CPU (~kt * 16 KiB total!)
+                hinv1_inv_cpu = preinvert_block64_diag(hinv_u_cpu)
+
+            dead_dev = dead_cols.to(device=dev) if (dead_cols is not None and isinstance(dead_cols, torch.Tensor)) else dead_cols
+
+            # Pre-compute global row_importance normalization if supplied
+            imp_vec_cpu = None
+            if row_importance is not None:
+                # Compute per-row RMS in a lightweight pass only when row_importance is provided
+                ri = row_importance.detach().to(device="cpu", dtype=torch.float32)
+                s_all = torch.empty((N,), device="cpu", dtype=torch.float32)
+                for r0 in range(0, N, rc_eff):
+                    r1 = min(r0 + rc_eff, N)
+                    wc = w[r0:r1].to(device=dev, dtype=torch.float32)
+                    if apply_rht:
+                        wc = rot.rotate_weight(wc)
+                    s_all[r0:r1] = wc.pow(2).mean(dim=-1).sqrt().clamp(min=1e-8).cpu()
+                w_row = ri * s_all.pow(2)
+                imp_vec_cpu = (w_row / w_row.mean().clamp(min=1e-12)).clamp(0.25, 4.0)
+
+            u = prof.default_unit if unit is None else float(unit)
+            sig_sum = 0.0
+            mse_sum = 0.0
+
+            # Pre-fetch RHT matrices on compute device
+            if apply_rht:
+                U_dev = rot._get_torch_mat("u128" if bs_in == 128 else "u64", dev)
+                V_dev = rot._get_torch_mat("v128" if bs_out == 128 else "v64", dev)
+
+            for r0 in range(0, N, rc_eff):
+                r1 = min(r0 + rc_eff, N)
+                rc = r1 - r0
+                nt_c = rc // STRIP_ROWS
+                nt_off = r0 // STRIP_ROWS
+
+                w_blk_full = w[r0:r1].to(device=dev, dtype=torch.float32).contiguous()
+                if apply_rht:
+                    # Exact two-sided block RHT: V_blk^T @ W_blk @ U
+                    tmp_in = (w_blk_full.reshape(-1, bs_in) @ U_dev).reshape(rc, K)
+                    w_rot_c = (tmp_in.t().contiguous().reshape(-1, bs_out) @ V_dev).reshape(K, rc).t().contiguous()
+                    del tmp_in
+                else:
+                    w_rot_c = w_blk_full
+                del w_blk_full
+
+                if w_rot_out is not None:
+                    w_rot_out[r0:r1].copy_(w_rot_c.cpu())
+
+                s_row_c = w_rot_c.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-8)
+                s_row_cpu[r0:r1].copy_(s_row_c.squeeze(-1).cpu())
+
+                w_work_c = w_rot_c.clone()
+                if dead_dev is not None:
+                    w_work_c[:, dead_dev] = 0.0
+                w_norm_c = w_work_c / s_row_c
+                del w_work_c
+
+                if calibrate and r0 == 0:
+                    n_cal = min(nt, 32)
+                    sample = w_norm_c[: n_cal * STRIP_ROWS, :STRIP_COLS].reshape(n_cal, STRIP_W).contiguous()
+                    u, _ = calibrate_unit(prof, sample, n_starts=n_starts)
+
+                imp_strips_c = None
+                if imp_vec_cpu is not None:
+                    imp_strips_c = (
+                        imp_vec_cpu[r0:r1]
+                        .to(device=dev, dtype=torch.float32)
+                        .view(nt_c, STRIP_ROWS, 1)
+                        .expand(nt_c, STRIP_ROWS, STRIP_COLS)
+                        .reshape(nt_c, STRIP_W)
+                        .contiguous()
+                    )
+
+                for j in range(kt):
+                    i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
+                    w_blk = w_norm_c[:, i1:i2].contiguous()
+                    strips = w_blk.view(nt_c, STRIP_W).contiguous()
+                    intra_fb = None
+                    if taps > 0 and hinv_u_cpu is not None:
+                        intra_fb = hinv_u_cpu[i1:i2, i1:i2].to(device=dev, dtype=torch.float32).contiguous()
+                    q_f32_s, q_s8_s, p_s = encode_strips(
+                        strips, prof, unit=u, importance=imp_strips_c, n_starts=n_starts, return_packed=True,
+                        ddfse_taps=taps, intra_feedback=intra_fb,
+                    )
+                    q_s8_mat[r0:r1, i1:i2] = q_s8_s.cpu().view(rc, STRIP_COLS)
+                    q_data[nt_off : nt_off + nt_c, j, :] = p_s.cpu()
+
+                    if hinv_u_cpu is not None and hinv1_inv_cpu is not None and i2 < K:
+                        q_blk = q_f32_s.view(rc, STRIP_COLS)
+                        h1_dev = hinv1_inv_cpu[j].to(device=dev, dtype=torch.float32)
+                        later_dev = hinv_u_cpu[i1:i2, i2:].to(device=dev, dtype=torch.float32)
+                        err1 = (w_blk - q_blk) @ h1_dev
+                        w_norm_c[:, i2:] -= err1 @ later_dev
+                        del h1_dev, later_dev, err1
+
+                # Accumulate exact SQNR statistics for this chunk before releasing w_rot_c
+                s_eff_c = (s_row_c.squeeze(-1) * float(u)).unsqueeze(-1)
+                q_rot_c = q_s8_mat[r0:r1].to(device=dev, dtype=torch.float32) * s_eff_c
+                sig_sum += float(w_rot_c.pow(2).sum().item())
+                mse_sum += float((w_rot_c - q_rot_c).pow(2).sum().item())
+                del w_rot_c, w_norm_c, q_rot_c, s_row_c, s_eff_c
+
+            s_row_eff = (s_row_cpu * float(u)).contiguous()
+            q_rot = (q_s8_mat.to(torch.float32) * s_row_eff.unsqueeze(-1)) if return_w_rot else None
+            sig = sig_sum / float(N * K)
+            mse = mse_sum / float(N * K)
+            sqnr_db = 10.0 * math.log10(max(sig, 1e-12) / max(mse, 1e-12))
+
+            return {
+                "q_data": q_data,
+                "s_row_eff": s_row_eff,
+                "q_s8": q_s8_mat,
+                "q_rot": q_rot,
+                "w_rot": w_rot_out,
+                "unit": float(u),
+                "sqnr_db": float(sqnr_db),
+                "profile": prof,
+                "shape": (N, K),
+            }
 
         if apply_rht:
             rot = rht if rht is not None else TwoSidedRHT(device=w.device)

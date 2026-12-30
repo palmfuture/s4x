@@ -56,8 +56,15 @@ from .sequential_ptq import (
     accumulate_rotated_hessian,
     apply_qep_correction,
     compute_damped_hinv_upper_f64,
+    compute_damped_hinv_upper_f64_cpu_lowmem,
     dequantize_rotated_weight,
     quantize_linear_sequential_xq,
+)
+from .nvme_xq import (
+    DiskStreamingHFModel,
+    NVMeXQStore,
+    get_process_mem_gib,
+    release_host_and_cuda_mem,
 )
 from .xq_checkpoint import (
     DEFAULT_CKPT_SUBDIR,

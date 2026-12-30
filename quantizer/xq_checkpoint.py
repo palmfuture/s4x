@@ -183,6 +183,54 @@ class XQCheckpointManager:
             "elapsed_sec": round(elapsed, 3),
         }
 
+    def save_external_xq_state(
+        self,
+        *,
+        model_id: str,
+        num_layers: int,
+        next_layer_idx: int,
+        config_fingerprint: str,
+        xq_file: str,
+        xq_bytes: int,
+        xq_sha256: str,
+        kw_meta_file: str,
+        completed_layers: Mapping[str, Any],
+        layers_meta: Mapping[str, Any],
+        embed_meta: Optional[Mapping[str, Any]] = None,
+        extra_meta: Optional[Mapping[str, Any]] = None,
+        layer_reports: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically commit metadata pointing to an already-written NVMe binary X_q file."""
+        t0 = time.perf_counter()
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+        meta_payload: Dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "xq_format": "nvme_bin",
+            "model_id": str(model_id),
+            "num_layers": int(num_layers),
+            "next_layer_idx": int(next_layer_idx),
+            "config_fingerprint": str(config_fingerprint),
+            "xq_file": str(xq_file),
+            "xq_bytes": int(xq_bytes),
+            "xq_sha256": str(xq_sha256),
+            "kw_meta_file": str(kw_meta_file),
+            "keep_all": self.keep_all,
+            "completed_layers": dict(completed_layers),
+            "layers_meta": dict(layers_meta),
+            "embed_meta": dict(embed_meta or {}),
+            "extra_meta": dict(extra_meta or {}),
+            "layer_reports": list(layer_reports or []),
+            "updated_at_utc": _utc_now_iso(),
+        }
+        _atomic_write_json(self.latest_path, meta_payload)
+        return {
+            "xq_file": str(xq_file),
+            "xq_bytes": int(xq_bytes),
+            "xq_sha256": str(xq_sha256),
+            "removed_old": 0,
+            "elapsed_sec": round(time.perf_counter() - t0, 3),
+        }
+
     def load_for_resume(
         self,
         *,
@@ -255,9 +303,30 @@ class XQCheckpointManager:
                             f"expected {rec['sha256'][:16]}..., got {actual_s[:16]}..."
                         )
 
+        xq_format = str(info.get("xq_format", "torch_pt"))
+        if xq_format == "nvme_bin":
+            kw_meta_path = self.ckpt_dir / str(info["kw_meta_file"])
+            if not kw_meta_path.exists():
+                raise FileNotFoundError(f"NVMe X_q kw_meta missing at {kw_meta_path}")
+            return {
+                "meta": info,
+                "xq_format": "nvme_bin",
+                "xq_path": xq_path,
+                "kw_meta_path": kw_meta_path,
+                "next_layer_idx": int(info["next_layer_idx"]),
+                "num_layers": int(info["num_layers"]),
+                "xq_state": None,
+                "completed_layers": dict(completed),
+                "layers_meta": dict(info.get("layers_meta", {})),
+                "embed_meta": dict(info.get("embed_meta", {})),
+                "extra_meta": dict(info.get("extra_meta", {})),
+                "layer_reports": list(info.get("layer_reports", [])),
+            }
+
         xq_state = torch.load(str(xq_path), map_location="cpu", weights_only=False)
         return {
             "meta": info,
+            "xq_format": "torch_pt",
             "next_layer_idx": int(info["next_layer_idx"]),
             "num_layers": int(info["num_layers"]),
             "xq_state": xq_state,

@@ -95,7 +95,14 @@ try:
     )
     from .sequential_ptq import (
         compute_damped_hinv_upper_f64,
+        compute_damped_hinv_upper_f64_cpu_lowmem,
         dequantize_rotated_weight,
+    )
+    from .nvme_xq import (
+        DiskStreamingHFModel,
+        NVMeXQStore,
+        get_process_mem_gib,
+        release_host_and_cuda_mem,
     )
     from .xq_checkpoint import (
         DEFAULT_CKPT_SUBDIR,
@@ -143,7 +150,14 @@ except ImportError:
     )
     from sequential_ptq import (  # type: ignore
         compute_damped_hinv_upper_f64,
+        compute_damped_hinv_upper_f64_cpu_lowmem,
         dequantize_rotated_weight,
+    )
+    from nvme_xq import (  # type: ignore
+        DiskStreamingHFModel,
+        NVMeXQStore,
+        get_process_mem_gib,
+        release_host_and_cuda_mem,
     )
     from xq_checkpoint import (  # type: ignore
         DEFAULT_CKPT_SUBDIR,
@@ -450,12 +464,66 @@ def _dequant_3d_rotated(q_s8_3d: Any, s_row_eff_2d: Any, rht: TwoSidedRHT, devic
 
 
 def _release_mem(device: Any) -> None:
-    gc.collect()
-    if torch is not None and torch.cuda.is_available():
-        try:
-            torch.cuda.empty_cache()
-        except Exception:
-            pass
+    release_host_and_cuda_mem(device)
+
+
+def _accum_gram_to_cpu_f64(xr: Any, h_cpu: Any, tile_rows: int = 4096) -> None:
+    """
+    Compute ``(xr^T @ xr)`` on GPU in FP32 and accumulate into CPU FP64 ``h_cpu`` with
+    bounded GPU VRAM (< 1 GiB even for K=53,248) via row-tiling when K is large.
+    """
+    K = int(xr.shape[1])
+    if K * K * 4 <= 768 * 1024 * 1024:
+        gram = xr.t() @ xr
+        h_cpu.add_(gram.to(device="cpu", dtype=torch.float64))
+        del gram
+        return
+    xr_t = xr.t().contiguous()
+    for r0 in range(0, K, tile_rows):
+        r1 = min(r0 + tile_rows, K)
+        g_blk = xr_t[r0:r1] @ xr
+        h_cpu[r0:r1].add_(g_blk.to(device="cpu", dtype=torch.float64))
+        del g_blk
+    del xr_t
+
+
+def _dequant_q_s8_inplace_low_vram(
+    q_s8_cpu: Any,
+    s_row_eff_cpu: Any,
+    dst_weight: Any,
+    rht: TwoSidedRHT,
+    apply_rht: bool,
+    compute_device: Any,
+    row_chunk: int = 1024,
+) -> None:
+    """
+    Exact row-chunked in-place dequantization ``dst_weight = V (q_s8 * s_row_eff) U^T``
+    without allocating full ``[N, K]`` FP32 buffers on GPU or CPU.
+    """
+    N, K = int(q_s8_cpu.shape[0]), int(q_s8_cpu.shape[1])
+    bs_in = rht._select_block_size(K) if apply_rht else STRIP_COLS
+    bs_out = rht._select_block_size(N) if apply_rht else STRIP_ROWS
+    row_align = bs_out if (bs_out % STRIP_ROWS == 0) else (bs_out * STRIP_ROWS)
+    rc_eff = max(row_align, (int(row_chunk) // row_align) * row_align)
+    if apply_rht:
+        U_t = rht._get_torch_mat("u128" if bs_in == 128 else "u64", compute_device).t().contiguous()
+        V_t = rht._get_torch_mat("v128" if bs_out == 128 else "v64", compute_device).t().contiguous()
+    with torch.no_grad():
+        for r0 in range(0, N, rc_eff):
+            r1 = min(r0 + rc_eff, N)
+            rc = r1 - r0
+            qr = (
+                q_s8_cpu[r0:r1].to(device=compute_device, dtype=torch.float32)
+                * s_row_eff_cpu[r0:r1].to(device=compute_device, dtype=torch.float32).unsqueeze(-1)
+            )
+            if apply_rht:
+                tmp = (qr.t().contiguous().reshape(-1, bs_out) @ V_t).reshape(K, rc).t().contiguous()
+                w_deq = (tmp.reshape(-1, bs_in) @ U_t).reshape(rc, K)
+                del tmp
+            else:
+                w_deq = qr
+            dst_weight[r0:r1].copy_(w_deq.to(device=dst_weight.device, dtype=dst_weight.dtype))
+            del qr, w_deq
 
 
 # ==============================================================================
@@ -614,7 +682,7 @@ def build_calibration_tokens(
 
     # HuggingFace datasets streaming spec: "name[:config[:split]]"
     if spec.lower() == "wikitext":
-        ds_name, ds_cfg, ds_split = "wikitext", "wikitext-2-raw-v1", "train"
+        ds_name, ds_cfg, ds_split = "Salesforce/wikitext", "wikitext-2-raw-v1", "train"
     else:
         parts = spec.split(":")
         ds_name = parts[0]
@@ -653,6 +721,63 @@ class _CatcherStop(Exception):
     pass
 
 
+def _iter_capture_layer0_xq(
+    model: Any,
+    layers: Any,
+    calib_ids: Any,
+    calib_batch_size: int,
+    device: Any,
+    xq_dtype: Any,
+) -> Iterable[Tuple[Any, Dict[str, Any]]]:
+    """
+    Streaming Layer-0 Catcher yielding one ``(hidden_states_cpu, kwargs_cpu)`` batch at a time
+    so peak RAM during capture stays bounded to 1 micro-batch (~26 MiB for 30B models).
+    """
+    orig_layer0 = layers[0]
+    box: Dict[str, Any] = {}
+
+    class _Layer0Catcher(nn.Module):
+        def __init__(self, wrapped: Any) -> None:
+            super().__init__()
+            self._wrapped = wrapped
+            for attr in ("attention_type", "layer_idx", "layer_type"):
+                if hasattr(wrapped, attr):
+                    setattr(self, attr, getattr(wrapped, attr))
+
+        def forward(self, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
+            box["h"] = hidden_states.detach().to(device="cpu", dtype=xq_dtype).contiguous()
+            kw_cpu: Dict[str, Any] = {}
+            for k, v in kwargs.items():
+                if k in ("past_key_value", "past_key_values", "use_cache", "output_attentions", "output_hidden_states"):
+                    continue
+                kw_cpu[k] = _move_to_device(v, "cpu")
+            box["kw"] = kw_cpu
+            raise _CatcherStop()
+
+    embed_dev = torch.device("cpu")
+    layers[0] = _Layer0Catcher(orig_layer0)
+    yielded = 0
+    try:
+        n_seqs = int(calib_ids.shape[0])
+        bs = max(1, int(calib_batch_size))
+        with torch.no_grad():
+            for s0 in range(0, n_seqs, bs):
+                box.clear()
+                batch = calib_ids[s0 : min(s0 + bs, n_seqs)].to(embed_dev)
+                try:
+                    model(input_ids=batch, use_cache=False)
+                except _CatcherStop:
+                    pass
+                if "h" not in box:
+                    raise RuntimeError("Layer-0 Catcher failed to capture hidden_states for a micro-batch.")
+                yielded += 1
+                yield box["h"], box["kw"]
+    finally:
+        layers[0] = orig_layer0
+    if yielded == 0:
+        raise RuntimeError("Layer-0 Catcher failed to capture any hidden_states during forward pass.")
+
+
 def _capture_layer0_xq(
     model: Any,
     layers: Any,
@@ -665,48 +790,11 @@ def _capture_layer0_xq(
     Run only embeddings + Layer-0 input hook to capture initial X_q activations and
     exact per-batch kwargs (position_embeddings, attention_mask, position_ids, etc.).
     """
-    orig_layer0 = layers[0]
     captured_h: List[Any] = []
     captured_kw: List[Dict[str, Any]] = []
-
-    class _Layer0Catcher(nn.Module):
-        def __init__(self, wrapped: Any) -> None:
-            super().__init__()
-            self._wrapped = wrapped
-            # Preserve attributes that outer HF model code inspects (e.g. attention_type)
-            for attr in ("attention_type", "layer_idx", "layer_type"):
-                if hasattr(wrapped, attr):
-                    setattr(self, attr, getattr(wrapped, attr))
-
-        def forward(self, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
-            captured_h.append(hidden_states.detach().to(device="cpu", dtype=xq_dtype).contiguous())
-            kw_cpu: Dict[str, Any] = {}
-            for k, v in kwargs.items():
-                if k in ("past_key_value", "past_key_values", "use_cache", "output_attentions", "output_hidden_states"):
-                    continue
-                kw_cpu[k] = _move_to_device(v, "cpu")
-            captured_kw.append(kw_cpu)
-            raise _CatcherStop()
-
-    # Move non-layer front modules (embeddings / rotary_emb) to device temporarily if small,
-    # or run embedding lookup on CPU for minimal peak VRAM on giant models.
-    embed_dev = torch.device("cpu")
-    layers[0] = _Layer0Catcher(orig_layer0)
-    try:
-        n_seqs = int(calib_ids.shape[0])
-        bs = max(1, int(calib_batch_size))
-        with torch.no_grad():
-            for s0 in range(0, n_seqs, bs):
-                batch = calib_ids[s0 : min(s0 + bs, n_seqs)].to(embed_dev)
-                try:
-                    model(input_ids=batch, use_cache=False)
-                except _CatcherStop:
-                    pass
-    finally:
-        layers[0] = orig_layer0
-
-    if not captured_h:
-        raise RuntimeError("Layer-0 Catcher failed to capture any hidden_states during forward pass.")
+    for hb, kwb in _iter_capture_layer0_xq(model, layers, calib_ids, calib_batch_size, device, xq_dtype):
+        captured_h.append(hb)
+        captured_kw.append(kwb)
     return captured_h, captured_kw
 
 
@@ -941,6 +1029,10 @@ def quantize_hf_sequential_xq(
     fallback_damp: float = 1.0,
     cholesky_precision: str = "fp64",
     chunk_experts: int = 32,
+    low_memory: bool = False,
+    row_chunk: int = 1024,
+    disk_streaming: bool = False,
+    nvme_xq: bool = False,
     calib_data: Optional[str] = "wikitext",
     n_seqs: int = 128,
     seq_len: int = 2048,
@@ -1002,13 +1094,34 @@ def quantize_hf_sequential_xq(
     skip_list = [s.strip() for s in (skip_modules or []) if s.strip()]
     int8_list = [s.strip() for s in (int8_modules or []) if s.strip()]
 
-    # 1. Load model on CPU so only 1 layer at a time moves to GPU
+    use_low_vram = bool(low_memory)
+    use_nvme_xq = bool(nvme_xq or low_memory)
+    use_disk_streaming = bool((disk_streaming or low_memory) and model_obj is None)
+
+    if use_low_vram and torch.cuda.is_available() and dev.type == "cuda":
+        try:
+            torch.cuda.reset_peak_memory_stats(dev)
+        except Exception:
+            pass
+
+    # 1. Load model on CPU (or meta-device DiskStreamingHFModel in --low-memory / --disk-streaming mode)
     model_dir: Optional[Path] = None
+    stream_loader: Optional[DiskStreamingHFModel] = None
     if model_obj is not None:
         model = model_obj
         p_maybe = Path(model_arg)
         if p_maybe.exists() and p_maybe.is_dir():
             model_dir = p_maybe
+    elif use_disk_streaming:
+        _log(f"[LOAD] Initializing Disk-Streaming meta skeleton for {model_arg} (torch_dtype={torch_dtype}, 0 B weights in RAM)...")
+        stream_loader = DiskStreamingHFModel(
+            model_arg,
+            torch_dtype=torch_dtype,
+            trust_remote_code=trust_remote_code,
+            hf_token=hf_token,
+        )
+        model = stream_loader.model
+        model_dir = stream_loader.model_dir
     else:
         from transformers import AutoModel, AutoModelForCausalLM  # type: ignore
 
@@ -1063,7 +1176,12 @@ def quantize_hf_sequential_xq(
     model.eval()
     layers_prefix, layers = find_transformer_layers(model, layers_path=layers_path)
     num_layers = len(layers)
-    _log(f"[MODEL] Discovered {num_layers} transformer layers at `{layers_prefix}` | device={dev}")
+    mode_tag = (
+        f"low_memory(row_chunk={row_chunk}, disk_stream={use_disk_streaming}, nvme_xq={use_nvme_xq})"
+        if (use_low_vram or use_disk_streaming or use_nvme_xq)
+        else "standard"
+    )
+    _log(f"[MODEL] Discovered {num_layers} transformer layers at `{layers_prefix}` | device={dev} | mode={mode_tag}")
 
     # 2. Build calibration tokens & fingerprint
     m_cfg = getattr(model, "config", None)
@@ -1129,27 +1247,12 @@ def quantize_hf_sequential_xq(
         }
     )
 
-    # 4. Quantize input embeddings first (if embed_dtype == int8_per_row) so X_q reflects them
+    # 4. Check for existing rolling X_q checkpoint to resume from (before materializing front embeddings!)
     embed_export_tensors: Dict[str, Any] = {}
     embed_meta: Dict[str, Dict[str, Any]] = {}
     quantized_embed_param_names: set = set()
-    if embed_dtype == "int8_per_row":
-        for pname, param in model.named_parameters():
-            if not pname.startswith(f"{layers_prefix}.") and _is_embed_name(pname) and param.dim() == 2:
-                if _matches_any_pattern(pname, skip_list):
-                    continue
-                # Distinguish input embedding vs lm_head: both get quantized, input embedding updated in-place before Catcher
-                if "lm_head" not in pname and "embed_out" not in pname:
-                    pref = pname[:-7] if pname.endswith(".weight") else pname
-                    q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(param.data)
-                    embed_export_tensors[f"{pref}.weight_i8"] = q_i8
-                    embed_export_tensors[f"{pref}.scale_f32"] = sc_f32
-                    embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
-                    quantized_embed_param_names.add(pname)
-                    with torch.no_grad():
-                        param.data.copy_(deq.to(device=param.device, dtype=param.dtype))
+    embed_staging_file = staging_dir / "non_layer_embed.safetensors"
 
-    # 5. Check for existing rolling X_q checkpoint to resume from
     loaded = None
     if resume and ckpt_mgr.exists():
         loaded = ckpt_mgr.load_for_resume(
@@ -1159,18 +1262,60 @@ def quantize_hf_sequential_xq(
             verify_sha256=True,
         )
 
+    nvme_store: Optional[NVMeXQStore] = None
+    xq_batches: List[Any] = []
+    kw_batches: List[Dict[str, Any]] = []
+
     if loaded is not None:
         start_lid = int(loaded["next_layer_idx"])
-        xq_batches: List[Any] = list(loaded["xq_state"]["xq_batches"])
-        kw_batches: List[Dict[str, Any]] = list(loaded["xq_state"]["kw_batches"])
         completed_layers: Dict[str, Any] = dict(loaded["completed_layers"])
         layers_meta: "OrderedDict[str, Dict[str, Any]]" = OrderedDict(loaded["layers_meta"])
         layer_reports: List[Dict[str, Any]] = list(loaded["layer_reports"])
         if loaded.get("embed_meta"):
             embed_meta.update(loaded["embed_meta"])
+        extra_loaded = loaded.get("extra_meta") or {}
+        if extra_loaded.get("quantized_embed_param_names"):
+            quantized_embed_param_names.update(extra_loaded["quantized_embed_param_names"])
+
+        if loaded.get("xq_format") == "nvme_bin":
+            nvme_store = NVMeXQStore.load_existing(
+                store_dir=ckpt_dir,
+                bin_file=loaded["xq_path"],
+                kw_meta_file=loaded["kw_meta_path"],
+            )
+            use_nvme_xq = True
+            kw_batches = nvme_store.kw_batches
+        else:
+            xq_batches = list(loaded["xq_state"]["xq_batches"])
+            kw_batches = list(loaded["xq_state"]["kw_batches"])
+            if use_nvme_xq:
+                nvme_store = NVMeXQStore(store_dir=ckpt_dir, dtype=xq_torch_dtype)
+                nvme_store.write_initial_from_iterator(
+                    zip(xq_batches, kw_batches),
+                    dst_path=ckpt_dir / f"xq_L{start_lid:04d}.bin",
+                )
+                nvme_store.save_kw_meta()
+                xq_batches = []
+                kw_batches = nvme_store.kw_batches
+                _release_mem(dev)
+
+        # If not disk-streaming, ensure embed_export_tensors is populated for finalize
+        if stream_loader is None and not embed_staging_file.exists() and embed_dtype == "int8_per_row":
+            for pname, param in model.named_parameters():
+                if not pname.startswith(f"{layers_prefix}.") and _is_embed_name(pname) and param.dim() == 2:
+                    if _matches_any_pattern(pname, skip_list):
+                        continue
+                    if "lm_head" not in pname and "embed_out" not in pname:
+                        pref = pname[:-7] if pname.endswith(".weight") else pname
+                        q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
+                        embed_export_tensors[f"{pref}.weight_i8"] = q_i8
+                        embed_export_tensors[f"{pref}.scale_f32"] = sc_f32
+                        embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
+                        quantized_embed_param_names.add(pname)
+
         _log(
             f"[RESUME] Verified rolling X_q checkpoint at L{start_lid:04d}/{num_layers:04d} "
-            f"({len(completed_layers)} completed layers SHA-256 verified) — jumping straight to L{start_lid}!"
+            f"({len(completed_layers)} completed layers SHA-256 verified, nvme_xq={nvme_store is not None}) — jumping straight to L{start_lid}!"
         )
     else:
         if not resume and ckpt_mgr.exists():
@@ -1180,42 +1325,129 @@ def quantize_hf_sequential_xq(
         completed_layers = {}
         layers_meta = OrderedDict()
         layer_reports = []
+
+        # Materialize only front non-layer modules (embeddings, etc.) when disk-streaming
+        front_materialized: List[str] = []
+        if stream_loader is not None:
+            lpref_dot = f"{layers_prefix}."
+            def _is_front_param(pn: str, _p: Any) -> bool:
+                if pn.startswith(lpref_dot):
+                    return False
+                low = pn.lower()
+                if any(tok in low for tok in ("vision_tower", "vision_model", "visual.", "vision_encoder", "lm_head", "embed_out")):
+                    return False
+                return True
+            front_materialized = stream_loader.materialize_matching_params(
+                _is_front_param, device="cpu", dtype=stream_loader.default_dtype
+            )
+
+        # Quantize input embeddings first (if embed_dtype == int8_per_row) so X_q reflects them
+        if embed_dtype == "int8_per_row":
+            for pname, param in model.named_parameters():
+                if not pname.startswith(f"{layers_prefix}.") and _is_embed_name(pname) and param.dim() == 2:
+                    if param.device.type == "meta" or _matches_any_pattern(pname, skip_list):
+                        continue
+                    if "lm_head" not in pname and "embed_out" not in pname:
+                        pref = pname[:-7] if pname.endswith(".weight") else pname
+                        q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(param.data)
+                        embed_export_tensors[f"{pref}.weight_i8"] = q_i8
+                        embed_export_tensors[f"{pref}.scale_f32"] = sc_f32
+                        embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
+                        quantized_embed_param_names.add(pname)
+                        with torch.no_grad():
+                            param.data.copy_(deq.to(device=param.device, dtype=param.dtype))
+                        del deq
+
+        if stream_loader is not None and embed_export_tensors:
+            write_aligned_safetensors(
+                embed_export_tensors,
+                embed_staging_file,
+                metadata={"format": "s4x-rpq-v1.1", "part": "embed_inputs"},
+                align_bytes=256,
+            )
+            embed_export_tensors.clear()
+            _release_mem(dev)
+
         t_cap0 = time.perf_counter()
-        xq_batches, kw_batches = _capture_layer0_xq(
-            model,
-            layers,
-            c_ids,
-            calib_batch_size=calib_batch_size,
-            device=dev,
-            xq_dtype=xq_torch_dtype,
-        )
-        t_cap = time.perf_counter() - t_cap0
-        ckpt_info = ckpt_mgr.save_layer_state(
-            model_id=str(model_arg),
-            num_layers=num_layers,
-            next_layer_idx=0,
-            config_fingerprint=cfg_fingerprint,
-            xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
-            completed_layers=completed_layers,
-            layers_meta=layers_meta,
-            embed_meta=embed_meta,
-            layer_reports=layer_reports,
-        )
+        if use_nvme_xq:
+            nvme_store = NVMeXQStore(store_dir=ckpt_dir, dtype=xq_torch_dtype)
+            bin_p = nvme_store.write_initial_from_iterator(
+                _iter_capture_layer0_xq(
+                    model, layers, c_ids,
+                    calib_batch_size=calib_batch_size, device=dev, xq_dtype=xq_torch_dtype,
+                ),
+                dst_path=ckpt_dir / "xq_L0000.bin",
+            )
+            kw_p = nvme_store.save_kw_meta()
+            kw_batches = nvme_store.kw_batches
+            t_cap = time.perf_counter() - t_cap0
+            bin_sha = sha256_file(bin_p)
+            ckpt_info = ckpt_mgr.save_external_xq_state(
+                model_id=str(model_arg),
+                num_layers=num_layers,
+                next_layer_idx=0,
+                config_fingerprint=cfg_fingerprint,
+                xq_file=bin_p.name,
+                xq_bytes=int(nvme_store.total_bytes),
+                xq_sha256=bin_sha,
+                kw_meta_file=kw_p.name,
+                completed_layers=completed_layers,
+                layers_meta=layers_meta,
+                embed_meta=embed_meta,
+                extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
+                layer_reports=layer_reports,
+            )
+            n_cap_b = len(nvme_store)
+        else:
+            xq_batches, kw_batches = _capture_layer0_xq(
+                model,
+                layers,
+                c_ids,
+                calib_batch_size=calib_batch_size,
+                device=dev,
+                xq_dtype=xq_torch_dtype,
+            )
+            t_cap = time.perf_counter() - t_cap0
+            ckpt_info = ckpt_mgr.save_layer_state(
+                model_id=str(model_arg),
+                num_layers=num_layers,
+                next_layer_idx=0,
+                config_fingerprint=cfg_fingerprint,
+                xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
+                completed_layers=completed_layers,
+                layers_meta=layers_meta,
+                embed_meta=embed_meta,
+                extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
+                layer_reports=layer_reports,
+            )
+            n_cap_b = len(xq_batches)
+
+        # Immediately free front embedding weights back to meta when disk-streaming
+        if stream_loader is not None and front_materialized:
+            stream_loader.offload_param_names_to_meta(front_materialized)
+
+        rss_g, avail_g, _ = get_process_mem_gib()
         _log(
-            f"[XQ L0000] Captured initial X_q ({len(xq_batches)} batches, {t_cap:.2f}s) -> "
-            f"saved {ckpt_info['xq_file']} ({ckpt_info['xq_bytes']/(1024**2):.1f} MiB)"
+            f"[XQ L0000] Captured initial X_q ({n_cap_b} batches, {t_cap:.2f}s) -> "
+            f"saved {ckpt_info['xq_file']} ({ckpt_info['xq_bytes']/(1024**2):.1f} MiB) | "
+            f"rss={rss_g:.1f}G avail={avail_g:.1f}G"
         )
 
     # 6. Layer-by-Layer Sequential X_q + Routed-H Quantization Loop
     rht = TwoSidedRHT(device=dev)
     gate_verified_profiles: set = set()
     interrupted_early = False
+    n_xq_batches = len(nvme_store) if nvme_store is not None else len(xq_batches)
 
     for lid in range(start_lid, num_layers):
         t_l0 = time.perf_counter()
         lpref = f"{layers_prefix}.{lid}"
         layer = layers[lid]
+
+        if stream_loader is not None:
+            stream_loader.materialize_submodule(layer, lpref, device="cpu", dtype=stream_loader.default_dtype)
         layer.to(dev)
+        layer_param_dtype = next(layer.parameters()).dtype
 
         lin_2d, exp_3d = _discover_quantizable_layer_targets(
             layer, lpref, apply_rht=apply_rht, skip_patterns=skip_list
@@ -1225,6 +1457,14 @@ def quantize_hf_sequential_xq(
         # ---- Pass 1: Streaming FP64 Rotated Hessian Accumulation on current X_q ----
         h_acc: Dict[str, Any] = {}
         n_tok: Dict[str, int] = {}
+        # Low-memory shared Hessian grouping (e.g. q/k/v share 1 H; gate/up share 1 H on CPU FP64)
+        # Keep input tensor references alive during batch 0 so allocator cannot reuse data_ptr()
+        # across distinct norms (e.g. ln1 -> ln2), guaranteeing exact identity-based sharing!
+        mod_to_group: Dict[str, str] = {}
+        batch_ptr_to_leader: Dict[Tuple[int, int, int], str] = {}
+        batch0_in_refs: List[Any] = []
+        cur_batch_idx_box = [0]
+
         # Shared MoE input Hessian (raw unrotated FP64 [K, K]) for low-token expert blending
         h_moe_shared: Dict[int, Any] = {}
         n_moe_shared: Dict[int, int] = {}
@@ -1242,24 +1482,63 @@ def quantize_hf_sequential_xq(
             if target_rate == INT8_PER_ROW_RATE:
                 continue
             K = int(mod.weight.shape[1])
-            h_acc[full_name] = torch.zeros((K, K), device=dev, dtype=torch.float64)
-            n_tok[full_name] = 0
+            if not use_low_vram:
+                h_acc[full_name] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                n_tok[full_name] = 0
+                mod_to_group[full_name] = full_name
 
-            def _make_lin_hook(fname: str, k_dim: int) -> Callable:
-                def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
-                    if not inp or inp[0] is None:
-                        return
-                    x = inp[0].detach().to(device=dev, dtype=torch.float32).reshape(-1, k_dim)
-                    if x.shape[0] == 0:
-                        return
-                    xr = _rht_in(x, rht) if apply_rht else x
-                    h_acc[fname].add_((xr.t() @ xr).to(torch.float64))
-                    n_tok[fname] += int(x.shape[0])
-                return _hook
+                def _make_lin_hook(fname: str, k_dim: int) -> Callable:
+                    def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
+                        if not inp or inp[0] is None:
+                            return
+                        x = inp[0].detach().to(device=dev, dtype=torch.float32).reshape(-1, k_dim)
+                        if x.shape[0] == 0:
+                            return
+                        xr = _rht_in(x, rht) if apply_rht else x
+                        h_acc[fname].add_((xr.t() @ xr).to(torch.float64))
+                        n_tok[fname] += int(x.shape[0])
+                    return _hook
 
-            handles.append(mod.register_forward_pre_hook(_make_lin_hook(full_name, K)))
+                handles.append(mod.register_forward_pre_hook(_make_lin_hook(full_name, K)))
+            else:
+                def _make_lowmem_lin_hook(fname: str, k_dim: int) -> Callable:
+                    def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
+                        if not inp or inp[0] is None:
+                            return
+                        raw_in = inp[0]
+                        if cur_batch_idx_box[0] == 0:
+                            ptr_key = (id(raw_in), int(raw_in.data_ptr()), k_dim)
+                            if ptr_key in batch_ptr_to_leader:
+                                mod_to_group[fname] = batch_ptr_to_leader[ptr_key]
+                                return
+                            batch0_in_refs.append(raw_in)
+                            batch_ptr_to_leader[ptr_key] = fname
+                            mod_to_group[fname] = fname
+                            h_acc[fname] = torch.zeros((k_dim, k_dim), device="cpu", dtype=torch.float64)
+                            n_tok[fname] = 0
+                        else:
+                            leader = mod_to_group.get(fname)
+                            if leader is None:
+                                # Routed expert or module not triggered in batch 0: allocate lazily
+                                mod_to_group[fname] = fname
+                                h_acc[fname] = torch.zeros((k_dim, k_dim), device="cpu", dtype=torch.float64)
+                                n_tok[fname] = 0
+                            elif leader != fname:
+                                return
+
+                        x = raw_in.detach().to(device=dev, dtype=torch.float32).reshape(-1, k_dim)
+                        if x.shape[0] == 0:
+                            return
+                        xr = _rht_in(x, rht) if apply_rht else x
+                        _accum_gram_to_cpu_f64(xr, h_acc[fname])
+                        n_tok[fname] += int(x.shape[0])
+                        del xr, x
+                    return _hook
+
+                handles.append(mod.register_forward_pre_hook(_make_lowmem_lin_hook(full_name, K)))
 
         # Hook MoE block input for shared fallback Hessian & 3D per-expert routed Hessians
+        moe_h_dev = torch.device("cpu") if use_low_vram else dev
         for _moe_rel, moe_mod in moe_blocks:
             gate_mod = getattr(moe_mod, "gate", None) or getattr(moe_mod, "router", None)
             top_k_val = int(
@@ -1276,9 +1555,12 @@ def quantize_hf_sequential_xq(
                     if xf.shape[0] == 0:
                         return
                     if K not in h_moe_shared:
-                        h_moe_shared[K] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                        h_moe_shared[K] = torch.zeros((K, K), device=moe_h_dev, dtype=torch.float64)
                         n_moe_shared[K] = 0
-                    h_moe_shared[K].add_((xf.t() @ xf).to(torch.float64))
+                    if use_low_vram:
+                        _accum_gram_to_cpu_f64(xf, h_moe_shared[K])
+                    else:
+                        h_moe_shared[K].add_((xf.t() @ xf).to(torch.float64))
                     n_moe_shared[K] += int(xf.shape[0])
 
                     # If 3D packed experts with input dim K share this MoE router, accumulate per-expert H_e
@@ -1299,8 +1581,11 @@ def quantize_hf_sequential_xq(
                                         continue
                                     xe = xf[mask]
                                     if h_3d_exp[fp][e_id] is None:
-                                        h_3d_exp[fp][e_id] = torch.zeros((K, K), device=dev, dtype=torch.float64)
-                                    h_3d_exp[fp][e_id].add_((xe.t() @ xe).to(torch.float64))
+                                        h_3d_exp[fp][e_id] = torch.zeros((K, K), device=moe_h_dev, dtype=torch.float64)
+                                    if use_low_vram:
+                                        _accum_gram_to_cpu_f64(xe, h_3d_exp[fp][e_id])
+                                    else:
+                                        h_3d_exp[fp][e_id].add_((xe.t() @ xe).to(torch.float64))
                                     n_3d_exp[fp][e_id] += cnt
                 return _hook
 
@@ -1313,7 +1598,7 @@ def quantize_hf_sequential_xq(
                 E, _N, K = int(param.shape[0]), int(param.shape[1]), int(param.shape[2])
                 h_3d_exp[full_p] = [None] * E
                 n_3d_exp[full_p] = [0] * E
-                h_3d_shared[full_p] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                h_3d_shared[full_p] = torch.zeros((K, K), device=moe_h_dev, dtype=torch.float64)
                 n_3d_shared[full_p] = 0
 
                 def _make_3d_hook(fp: str, k_dim: int) -> Callable:
@@ -1326,7 +1611,10 @@ def quantize_hf_sequential_xq(
                         xf = x.reshape(-1, k_dim)
                         if xf.shape[0] == 0:
                             return
-                        h_3d_shared[fp].add_((xf.t() @ xf).to(torch.float64))
+                        if use_low_vram:
+                            _accum_gram_to_cpu_f64(xf, h_3d_shared[fp])
+                        else:
+                            h_3d_shared[fp].add_((xf.t() @ xf).to(torch.float64))
                         n_3d_shared[fp] += int(xf.shape[0])
                     return _hook
 
@@ -1334,13 +1622,25 @@ def quantize_hf_sequential_xq(
 
         # Execute Pass 1 forward over all calibration micro-batches
         with torch.no_grad():
-            for b_idx in range(len(xq_batches)):
-                hb = xq_batches[b_idx].to(device=dev, dtype=next(layer.parameters()).dtype)
+            for b_idx in range(n_xq_batches):
+                cur_batch_idx_box[0] = b_idx
+                if b_idx == 0:
+                    batch_ptr_to_leader.clear()
+                h_in_cpu = nvme_store.get_batch(b_idx) if nvme_store is not None else xq_batches[b_idx]
+                hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
                 kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
                 _ = layer(hb, **kwb)
+                if b_idx == 0:
+                    batch0_in_refs.clear()
+                del hb, kwb, h_in_cpu
 
         for h in handles:
             h.remove()
+
+        # In low-memory mode, park layer on CPU during quantization so GPU VRAM stays < 1 GiB
+        if use_low_vram:
+            layer.to("cpu")
+            _release_mem(dev)
 
         # ---- Quantize all eligible targets & dequantize in-place ----
         layer_export: Dict[str, Any] = {}
@@ -1356,89 +1656,199 @@ def quantize_hf_sequential_xq(
             if n_moe_shared.get(K_dim, 0) > 0:
                 H_n = H_raw / float(n_moe_shared[K_dim])
                 if apply_rht:
-                    h_moe_shared_rot[K_dim] = rotate_hessian_f64(H_n, rht, device=dev)
+                    h_moe_shared_rot[K_dim] = rotate_hessian_f64(H_n, rht, device=moe_h_dev)
                 else:
                     h_moe_shared_rot[K_dim] = 0.5 * (H_n + H_n.t())
 
-        for rel_name, full_name, mod in lin_2d:
-            target_rate = per_tensor_rates.get(full_name, prof.name)
-            shape = tuple(int(d) for d in mod.weight.shape)
-            handled_param_names.add(f"{rel_name}.weight")
+        if use_low_vram:
+            # Group trellis targets by shared Hessian leader and process smallest K first
+            # so small Hessians are freed BEFORE running the large down_proj CPU FP64 Cholesky!
+            grouped_trellis: Dict[str, List[Tuple[str, str, Any]]] = {}
+            int8_targets: List[Tuple[str, str, Any]] = []
+            for rel_name, full_name, mod in lin_2d:
+                target_rate = per_tensor_rates.get(full_name, prof.name)
+                handled_param_names.add(f"{rel_name}.weight")
+                if target_rate == INT8_PER_ROW_RATE:
+                    int8_targets.append((rel_name, full_name, mod))
+                else:
+                    grp = mod_to_group.get(full_name, full_name)
+                    grouped_trellis.setdefault(grp, []).append((rel_name, full_name, mod))
 
-            if target_rate == INT8_PER_ROW_RATE:
+            # 1) INT8 per-row modules first (zero Hessian / zero VRAM)
+            for rel_name, full_name, mod in int8_targets:
+                shape = tuple(int(d) for d in mod.weight.shape)
                 q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(mod.weight.data)
                 layer_export[f"{full_name}.weight_i8"] = q_i8
                 layer_export[f"{full_name}.scale_f32"] = sc_f32
                 layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, INT8_PER_ROW_RATE)
                 with torch.no_grad():
-                    mod.weight.data.copy_(deq.to(device=dev, dtype=mod.weight.dtype))
-                # Compute SQNR for telemetry
-                wf = mod.weight.data.detach().to(torch.float32)
+                    mod.weight.data.copy_(deq.to(device=mod.weight.device, dtype=mod.weight.dtype))
+                del deq
                 n_int8_q += 1
-                continue
 
-            layer_prof = get_profile(target_rate)
-            w_f32 = mod.weight.data.detach().to(device=dev, dtype=torch.float32)
-            nt_m = int(n_tok.get(full_name, 0))
-            role = classify_tensor_role(full_name)
-            use_damp = expert_damp if role == "routed_expert" else dense_damp
-            K_dim = int(shape[1])
-
-            H_rot_f32 = None
-            Hinv_u = None
-            dead = None
-            if nt_m > 0:
-                H_ex = h_acc[full_name] / float(nt_m)
-                if role == "routed_expert" and K_dim in h_moe_shared_rot:
-                    H_blended, _lam = blend_routed_expert_hessian(
-                        H_ex, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
-                    )
-                    H_rot_f32 = H_blended.to(torch.float32)
-                else:
-                    H_rot_f32 = H_ex.to(torch.float32)
-                Hinv_u, dead, _fb = _compute_damped_hinv_upper(
-                    H_rot_f32, damp_pct=use_damp, cholesky_precision=cholesky_precision
-                )
-            elif role == "routed_expert" and K_dim in h_moe_shared_rot:
-                H_rot_f32 = h_moe_shared_rot[K_dim].to(torch.float32)
-                Hinv_u, dead, _fb = _compute_damped_hinv_upper(
-                    H_rot_f32, damp_pct=use_damp, cholesky_precision=cholesky_precision
-                )
-
-            res = quantize_linear_weight(
-                w_f32,
-                profile=layer_prof,
-                rht=rht,
-                n_starts=n_starts,
-                apply_rht=apply_rht,
-                hinv_u=Hinv_u,
-                dead_cols=dead,
-                calibrate=calibrate_unit,
-                ddfse_taps=ddfse_taps,
+            # 2) Trellis groups ordered by ascending K_dim (so down_proj runs last with peak RAM free)
+            ordered_groups = sorted(
+                grouped_trellis.items(),
+                key=lambda kv: int(kv[1][0][2].weight.shape[1]),
             )
+            for grp_leader, members in ordered_groups:
+                K_dim = int(members[0][2].weight.shape[1])
+                role0 = classify_tensor_role(members[0][1])
+                use_damp = expert_damp if role0 == "routed_expert" else dense_damp
+                nt_m = int(n_tok.get(grp_leader, 0))
+                H_raw_cpu = h_acc.pop(grp_leader, None)
 
-            if layer_prof.name not in gate_verified_profiles:
-                _run_pre_export_0bit_spot_check(res["q_data"], res["q_s8"], layer_prof.name)
-                gate_verified_profiles.add(layer_prof.name)
+                # Compute exact FP64 Cholesky ONCE per shared Hessian group strictly on CPU (0 B VRAM)
+                Hinv_u_cpu = None
+                dead_cpu = None
+                if nt_m > 0 and H_raw_cpu is not None:
+                    H_raw_cpu.div_(float(nt_m))
+                    if role0 == "routed_expert" and K_dim in h_moe_shared_rot:
+                        H_blended, _lam = blend_routed_expert_hessian(
+                            H_raw_cpu, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
+                        )
+                        del H_raw_cpu
+                        Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
+                            H_blended, damp_pct=use_damp, consume_input=True
+                        )
+                        del H_blended
+                    else:
+                        Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
+                            H_raw_cpu, damp_pct=use_damp, consume_input=True
+                        )
+                        del H_raw_cpu
+                elif role0 == "routed_expert" and K_dim in h_moe_shared_rot:
+                    Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
+                        h_moe_shared_rot[K_dim], damp_pct=use_damp, consume_input=False
+                    )
+                _release_mem(dev)
 
-            layer_export[f"{full_name}.q_data"] = res["q_data"].detach().cpu().contiguous()
-            layer_export[f"{full_name}.s_row_eff"] = res["s_row_eff"].detach().cpu().contiguous()
-            layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, layer_prof)
-            layer_sqnrs.append(float(res["sqnr_db"]))
-            n_lin_q += 1
+                for rel_name, full_name, mod in members:
+                    target_rate = per_tensor_rates.get(full_name, prof.name)
+                    shape = tuple(int(d) for d in mod.weight.shape)
+                    layer_prof = get_profile(target_rate)
 
-            q_rot_dev = res["q_rot"].to(device=dev, dtype=torch.float32)
-            if H_rot_f32 is not None:
-                w_rot = rht.rotate_weight(w_f32) if apply_rht else w_f32
-                dW = w_rot - q_rot_dev
-                num = float(((dW @ H_rot_f32) * dW).sum().item())
-                den = float(((w_rot @ H_rot_f32) * w_rot).sum().item()) + 1e-12
-                layer_rel_hs.append(num / den)
+                    res = quantize_linear_weight(
+                        mod.weight.data,
+                        profile=layer_prof,
+                        rht=rht,
+                        n_starts=n_starts,
+                        apply_rht=apply_rht,
+                        hinv_u=Hinv_u_cpu,
+                        dead_cols=dead_cpu,
+                        calibrate=calibrate_unit,
+                        ddfse_taps=ddfse_taps,
+                        low_vram=True,
+                        row_chunk=row_chunk,
+                        compute_device=dev,
+                        return_w_rot=False,
+                    )
 
-            # In-place dequantization so Pass 2 propagates real quantized X_q
-            w_deq = dequantize_rotated_weight(q_rot_dev, rht) if apply_rht else q_rot_dev
-            with torch.no_grad():
-                mod.weight.data.copy_(w_deq.to(device=dev, dtype=mod.weight.dtype))
+                    if layer_prof.name not in gate_verified_profiles:
+                        _run_pre_export_0bit_spot_check(res["q_data"], res["q_s8"], layer_prof.name)
+                        gate_verified_profiles.add(layer_prof.name)
+
+                    layer_export[f"{full_name}.q_data"] = res["q_data"].detach().cpu().contiguous()
+                    layer_export[f"{full_name}.s_row_eff"] = res["s_row_eff"].detach().cpu().contiguous()
+                    layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, layer_prof)
+                    layer_sqnrs.append(float(res["sqnr_db"]))
+                    n_lin_q += 1
+
+                    # Exact row-chunked in-place dequantization onto CPU layer weight (< 200 MiB VRAM)
+                    _dequant_q_s8_inplace_low_vram(
+                        res["q_s8"],
+                        res["s_row_eff"],
+                        mod.weight.data,
+                        rht=rht,
+                        apply_rht=apply_rht,
+                        compute_device=dev,
+                        row_chunk=row_chunk,
+                    )
+                    del res
+                    _release_mem(dev)
+
+                del Hinv_u_cpu, dead_cpu
+                _release_mem(dev)
+        else:
+            for rel_name, full_name, mod in lin_2d:
+                target_rate = per_tensor_rates.get(full_name, prof.name)
+                shape = tuple(int(d) for d in mod.weight.shape)
+                handled_param_names.add(f"{rel_name}.weight")
+
+                if target_rate == INT8_PER_ROW_RATE:
+                    q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(mod.weight.data)
+                    layer_export[f"{full_name}.weight_i8"] = q_i8
+                    layer_export[f"{full_name}.scale_f32"] = sc_f32
+                    layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, INT8_PER_ROW_RATE)
+                    with torch.no_grad():
+                        mod.weight.data.copy_(deq.to(device=dev, dtype=mod.weight.dtype))
+                    n_int8_q += 1
+                    continue
+
+                layer_prof = get_profile(target_rate)
+                w_f32 = mod.weight.data.detach().to(device=dev, dtype=torch.float32)
+                nt_m = int(n_tok.get(full_name, 0))
+                role = classify_tensor_role(full_name)
+                use_damp = expert_damp if role == "routed_expert" else dense_damp
+                K_dim = int(shape[1])
+
+                H_rot_f32 = None
+                Hinv_u = None
+                dead = None
+                if nt_m > 0:
+                    H_ex = h_acc[full_name] / float(nt_m)
+                    if role == "routed_expert" and K_dim in h_moe_shared_rot:
+                        H_blended, _lam = blend_routed_expert_hessian(
+                            H_ex, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
+                        )
+                        H_chol_in = H_blended
+                    else:
+                        H_chol_in = H_ex
+                    H_rot_f32 = H_chol_in.to(torch.float32)
+                    Hinv_u, dead, _fb = _compute_damped_hinv_upper(
+                        H_chol_in, damp_pct=use_damp, cholesky_precision=cholesky_precision
+                    )
+                elif role == "routed_expert" and K_dim in h_moe_shared_rot:
+                    H_chol_in = h_moe_shared_rot[K_dim]
+                    H_rot_f32 = H_chol_in.to(torch.float32)
+                    Hinv_u, dead, _fb = _compute_damped_hinv_upper(
+                        H_chol_in, damp_pct=use_damp, cholesky_precision=cholesky_precision
+                    )
+
+                res = quantize_linear_weight(
+                    w_f32,
+                    profile=layer_prof,
+                    rht=rht,
+                    n_starts=n_starts,
+                    apply_rht=apply_rht,
+                    hinv_u=Hinv_u,
+                    dead_cols=dead,
+                    calibrate=calibrate_unit,
+                    ddfse_taps=ddfse_taps,
+                )
+
+                if layer_prof.name not in gate_verified_profiles:
+                    _run_pre_export_0bit_spot_check(res["q_data"], res["q_s8"], layer_prof.name)
+                    gate_verified_profiles.add(layer_prof.name)
+
+                layer_export[f"{full_name}.q_data"] = res["q_data"].detach().cpu().contiguous()
+                layer_export[f"{full_name}.s_row_eff"] = res["s_row_eff"].detach().cpu().contiguous()
+                layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, layer_prof)
+                layer_sqnrs.append(float(res["sqnr_db"]))
+                n_lin_q += 1
+
+                q_rot_dev = res["q_rot"].to(device=dev, dtype=torch.float32)
+                if H_rot_f32 is not None:
+                    w_rot = rht.rotate_weight(w_f32) if apply_rht else w_f32
+                    dW = w_rot - q_rot_dev
+                    num = float(((dW @ H_rot_f32) * dW).sum().item())
+                    den = float(((w_rot @ H_rot_f32) * w_rot).sum().item()) + 1e-12
+                    layer_rel_hs.append(num / den)
+
+                # In-place dequantization so Pass 2 propagates real quantized X_q
+                w_deq = dequantize_rotated_weight(q_rot_dev, rht) if apply_rht else q_rot_dev
+                with torch.no_grad():
+                    mod.weight.data.copy_(w_deq.to(device=dev, dtype=mod.weight.dtype))
 
         # Quantize 3D packed MoE expert tensors [E, N, K]
         for rel_p, full_p, parent_mod, pname in exp_3d:
@@ -1522,17 +1932,34 @@ def quantize_hf_sequential_xq(
 
         # ---- Pass 2: True Sequential X_q Propagation through quantized layer ----
         t_p2 = time.perf_counter()
-        with torch.no_grad():
-            for b_idx in range(len(xq_batches)):
-                hb = xq_batches[b_idx].to(device=dev, dtype=next(layer.parameters()).dtype)
-                kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
-                out_h = _extract_hidden(layer(hb, **kwb))
-                xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
+        if use_low_vram:
+            layer.to(dev)
+        if nvme_store is not None:
+            nvme_store.begin_next_layer(lid + 1)
+            with torch.no_grad():
+                for b_idx in range(n_xq_batches):
+                    h_in_cpu = nvme_store.get_batch(b_idx)
+                    hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
+                    kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                    out_h = _extract_hidden(layer(hb, **kwb))
+                    nvme_store.put_next_batch(b_idx, out_h)
+                    del h_in_cpu, hb, kwb, out_h
+            nvme_dst, nvme_sha, nvme_bytes = nvme_store.commit_next_layer(keep_all=keep_all_xq)
+        else:
+            with torch.no_grad():
+                for b_idx in range(n_xq_batches):
+                    hb = xq_batches[b_idx].to(device=dev, dtype=layer_param_dtype)
+                    kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                    out_h = _extract_hidden(layer(hb, **kwb))
+                    xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
         t_pass2 = time.perf_counter() - t_p2
 
-        # Move layer back to CPU immediately
-        layer.to("cpu")
-        _release_mem(dev)
+        # Move layer back to CPU or meta immediately
+        if stream_loader is not None:
+            stream_loader.offload_submodule_to_meta(layer)
+        else:
+            layer.to("cpu")
+            _release_mem(dev)
 
         # ---- Write per-layer 256 B-aligned staging shard + commit rolling X_q checkpoint ----
         shard_fname = f"layer_{lid:04d}.safetensors"
@@ -1549,6 +1976,7 @@ def quantize_hf_sequential_xq(
         t_layer = time.perf_counter() - t_l0
         mean_sqnr = (sum(layer_sqnrs) / len(layer_sqnrs)) if layer_sqnrs else 0.0
         mean_rel_h = (sum(layer_rel_hs) / len(layer_rel_hs)) if layer_rel_hs else 0.0
+        rss_g, avail_g, vram_pk_g = get_process_mem_gib()
         rep = {
             "layer": lid,
             "shard_file": shard_fname,
@@ -1560,25 +1988,46 @@ def quantize_hf_sequential_xq(
             "mean_rel_h_err": round(mean_rel_h, 6),
             "elapsed_sec": round(t_layer, 2),
             "pass2_sec": round(t_pass2, 2),
+            "rss_gib": round(rss_g, 2),
+            "vram_peak_gib": round(vram_pk_g, 2),
         }
         completed_layers[str(lid)] = rep
         layer_reports.append(rep)
 
-        ckpt_info = ckpt_mgr.save_layer_state(
-            model_id=str(model_arg),
-            num_layers=num_layers,
-            next_layer_idx=lid + 1,
-            config_fingerprint=cfg_fingerprint,
-            xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
-            completed_layers=completed_layers,
-            layers_meta=layers_meta,
-            embed_meta=embed_meta,
-            layer_reports=layer_reports,
-        )
+        if nvme_store is not None:
+            ckpt_info = ckpt_mgr.save_external_xq_state(
+                model_id=str(model_arg),
+                num_layers=num_layers,
+                next_layer_idx=lid + 1,
+                config_fingerprint=cfg_fingerprint,
+                xq_file=nvme_dst.name,
+                xq_bytes=nvme_bytes,
+                xq_sha256=nvme_sha,
+                kw_meta_file="xq_kw_meta.pt",
+                completed_layers=completed_layers,
+                layers_meta=layers_meta,
+                embed_meta=embed_meta,
+                extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
+                layer_reports=layer_reports,
+            )
+        else:
+            ckpt_info = ckpt_mgr.save_layer_state(
+                model_id=str(model_arg),
+                num_layers=num_layers,
+                next_layer_idx=lid + 1,
+                config_fingerprint=cfg_fingerprint,
+                xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
+                completed_layers=completed_layers,
+                layers_meta=layers_meta,
+                embed_meta=embed_meta,
+                extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
+                layer_reports=layer_reports,
+            )
+        mem_tag = f" | vram_pk={vram_pk_g:.2f}G rss={rss_g:.1f}G avail={avail_g:.1f}G"
         _log(
             f"  [L{lid:02d}/{num_layers-1:02d}] trellis={n_lin_q} int8={n_int8_q} | "
             f"SQNR={mean_sqnr:.2f} dB rel_H={mean_rel_h:.5f} | "
-            f"{t_layer:.1f}s (ckpt {ckpt_info['elapsed_sec']:.1f}s, {ckpt_info['xq_bytes']/(1024**2):.1f} MiB)"
+            f"{t_layer:.1f}s (ckpt {ckpt_info['elapsed_sec']:.1f}s, {ckpt_info['xq_bytes']/(1024**2):.1f} MiB){mem_tag}"
         )
 
         if stop_after_layer is not None and lid >= int(stop_after_layer):
@@ -1600,47 +2049,7 @@ def quantize_hf_sequential_xq(
             "elapsed_sec": round(time.perf_counter() - t_start, 3),
         }
 
-    # 7. Finalize: merge non-layer tensors + staging shards into final 256 B-aligned checkpoint
-    final_tensors: Dict[str, Any] = dict(embed_export_tensors)
-    seen_data_ptrs: Dict[int, str] = {}
-
-    for pname, param in model.named_parameters():
-        if pname.startswith(f"{layers_prefix}."):
-            continue
-        if pname in quantized_embed_param_names:
-            seen_data_ptrs[param.data_ptr()] = pname
-            continue
-        # Handle tied lm_head <-> embed_tokens cleanly
-        if param.data_ptr() in seen_data_ptrs and _is_embed_name(pname):
-            continue
-        if _is_embed_name(pname) and embed_dtype == "int8_per_row" and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-            pref = pname[:-7] if pname.endswith(".weight") else pname
-            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
-            final_tensors[f"{pref}.weight_i8"] = q_i8
-            final_tensors[f"{pref}.scale_f32"] = sc_f32
-            embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
-        elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-            pref = pname[:-7]
-            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
-            final_tensors[f"{pref}.weight_i8"] = q_i8
-            final_tensors[f"{pref}.scale_f32"] = sc_f32
-            layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in param.shape), INT8_PER_ROW_RATE)
-        else:
-            final_tensors[pname] = param.detach().cpu().clone()
-        seen_data_ptrs[param.data_ptr()] = pname
-
-    for bname, buf in model.named_buffers():
-        if bname.startswith(f"{layers_prefix}.") or buf is None:
-            continue
-        parts = bname.rsplit(".", 1)
-        owner = model.get_submodule(parts[0]) if len(parts) == 2 else model
-        leaf = parts[-1]
-        if leaf in getattr(owner, "_non_persistent_buffers_set", ()):
-            continue
-        final_tensors[bname] = buf.detach().cpu().clone()
-
-    # Stream-merge staging shards + non-layer tensors into <= max_shard_gb 256 B-aligned output shards
-    # so peak RAM during export stays bounded to ~1 output shard even for 70B+ models.
+    # 7. Finalize: stream-merge non-layer tensors + staging shards into final 256 B-aligned checkpoint
     max_shard_bytes = int(max_shard_gb * (1024 ** 3))
     shard_meta = {
         "format": "s4x-rpq-v1.1",
@@ -1655,7 +2064,6 @@ def quantize_hf_sequential_xq(
             return t.nbytes
         return int(t.numel() * t.element_size())
 
-    # Plan groups (non-layer + each layer shard) and flush incrementally when cur_bytes > max_shard_bytes
     pending_shards_tmp: List[Tuple[Path, List[str], int]] = []
     cur_buf: Dict[str, Any] = {}
     cur_bytes = 0
@@ -1684,9 +2092,77 @@ def quantize_hf_sequential_xq(
         cur_bytes += nb
         total_bytes += nb
 
-    for k, t in sorted(final_tensors.items()):
-        _add_tensor_streaming(k, t)
-    del final_tensors
+    if stream_loader is not None:
+        # Stream pre-quantized input embeddings from staging shard first
+        if embed_staging_file.exists():
+            with safe_open(str(embed_staging_file), framework="pt", device="cpu") as sf:
+                for k in sorted(sf.keys()):
+                    if k.startswith("__s4x_align_pad_"):
+                        continue
+                    _add_tensor_streaming(k, sf.get_tensor(k).clone())
+        # Stream all remaining non-layer tensors (lm_head, norm, vision_tower) shard-by-shard from disk
+        for pname, t_val in stream_loader.iter_non_layer_disk_tensors(
+            layers_prefix,
+            skip_names=quantized_embed_param_names,
+            dtype=stream_loader.default_dtype,
+        ):
+            if _is_embed_name(pname) and embed_dtype == "int8_per_row" and t_val.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+                pref = pname[:-7] if pname.endswith(".weight") else pname
+                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
+                _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
+                _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
+                embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(t_val.shape[0]), int(t_val.shape[1])]}
+            elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and t_val.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+                pref = pname[:-7]
+                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
+                _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
+                _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
+                layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in t_val.shape), INT8_PER_ROW_RATE)
+            else:
+                _add_tensor_streaming(pname, t_val)
+            del t_val
+    else:
+        final_tensors: Dict[str, Any] = dict(embed_export_tensors)
+        seen_data_ptrs: Dict[int, str] = {}
+
+        for pname, param in model.named_parameters():
+            if pname.startswith(f"{layers_prefix}."):
+                continue
+            if pname in quantized_embed_param_names:
+                seen_data_ptrs[param.data_ptr()] = pname
+                continue
+            # Handle tied lm_head <-> embed_tokens cleanly
+            if param.data_ptr() in seen_data_ptrs and _is_embed_name(pname):
+                continue
+            if _is_embed_name(pname) and embed_dtype == "int8_per_row" and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+                pref = pname[:-7] if pname.endswith(".weight") else pname
+                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
+                final_tensors[f"{pref}.weight_i8"] = q_i8
+                final_tensors[f"{pref}.scale_f32"] = sc_f32
+                embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
+            elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+                pref = pname[:-7]
+                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
+                final_tensors[f"{pref}.weight_i8"] = q_i8
+                final_tensors[f"{pref}.scale_f32"] = sc_f32
+                layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in param.shape), INT8_PER_ROW_RATE)
+            else:
+                final_tensors[pname] = param.detach().cpu().clone()
+            seen_data_ptrs[param.data_ptr()] = pname
+
+        for bname, buf in model.named_buffers():
+            if bname.startswith(f"{layers_prefix}.") or buf is None:
+                continue
+            parts = bname.rsplit(".", 1)
+            owner = model.get_submodule(parts[0]) if len(parts) == 2 else model
+            leaf = parts[-1]
+            if leaf in getattr(owner, "_non_persistent_buffers_set", ()):
+                continue
+            final_tensors[bname] = buf.detach().cpu().clone()
+
+        for k, t in sorted(final_tensors.items()):
+            _add_tensor_streaming(k, t)
+        del final_tensors
 
     for lid in range(num_layers):
         rec = completed_layers[str(lid)]

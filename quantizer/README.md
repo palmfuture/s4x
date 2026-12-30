@@ -67,6 +67,20 @@ s4x-quant quantize \
     --push-to-hub username/Qwen3-30B-A3B-S4X-RPQ-v1.1
 ```
 
+### 1.5. S4X `2.5 bpw` Ultra-Compact Default (Constrained Hardware / Mac 16 GB + 1M KV4)
+
+Whenever `--profile rpq_2p5` is selected (`--ultra-compact auto`, the default), `s4x-quant` automatically applies the **2.5 bpw Ultra-Compact Standard** across both Dense/VLM and MoE architectures:
+
+| Component | Dense / VLM (`--profile rpq_2p5`) | MoE (`--profile rpq_2p5`) | Purpose |
+|---|---|---|---|
+| Decoder MLP + `q_proj, o_proj` / Routed Experts | `rpq_2p5` (all layers incl. boundary) | Routed experts: `rpq_2p5` | Primary weight compression |
+| `k_proj, v_proj` (and MLA KV projs) / MoE Dense Trunk | **`int8_per_row`** | **`int8_per_row`** (attn + shared expert + dense trunk; router BF16/FP32) | Protects KV4 / 1M context & prevents MoE routing flips |
+| `lm_head` | **`rpq_3p0`** *(auto-fallback `int8_per_row` if not div64)* | **`rpq_3p0`** | ~62% smaller than INT8 while keeping sharp logits |
+| `vision_tower` / `audio_encoder` | **`rpq_2p5`** *(auto-fallback `int8_per_row` if not div64)* | **`rpq_2p5`** | ~68% smaller; lazy-loaded on demand (`0 GiB` wired for text) |
+| `embed_tokens` | **`int8_per_row`** | **`int8_per_row`** | Served via CPU `mmap` (`0 GiB` wired GPU VRAM) |
+
+Pass `--ultra-compact off` to disable, or override any individual component (`--lm-head-dtype`, `--vision-dtype`, `--dense-dtype`).
+
 ### 2. Inspect, Resume, Plan & Verify
 
 ```bash

@@ -292,6 +292,57 @@ def _is_router_module(full_name: str, shape: Tuple[int, ...]) -> bool:
     return False
 
 
+KV_PROJ_LEAF_NAMES = (
+    "k_proj",
+    "v_proj",
+    "kv_a_proj_with_mqa",
+    "kv_b_proj",
+    "k_b_proj",
+    "key_proj",
+    "value_proj",
+)
+
+
+def _is_kv_proj_name(name: str) -> bool:
+    """Detect decoder KV attention projections preserved at int8_per_row under 2.5 bpw Ultra-Compact."""
+    prefix = name[:-7] if name.endswith(".weight") else name
+    leaf = prefix.lower().rsplit(".", 1)[-1]
+    return leaf in KV_PROJ_LEAF_NAMES
+
+
+def resolve_ultra_compact_defaults(
+    profile: str,
+    *,
+    ultra_compact: str = "auto",
+    lm_head_dtype: str = "auto",
+    vision_dtype: str = "auto",
+    embed_dtype: str = "int8_per_row",
+) -> Tuple[bool, str, str]:
+    """
+    Resolve effective ``(is_ultra_compact, eff_lm_head_dtype, eff_vision_dtype)``.
+
+    S4X Standard 2.5 bpw Default (Ultra-Compact):
+      When ``profile == 'rpq_2p5'`` and ``ultra_compact == 'auto'`` (or when ``ultra_compact == 'on'``):
+        - Decoder ``k_proj, v_proj`` (and MLA KV projections) -> ``int8_per_row`` (protects KV4 / 1M context)
+        - ``lm_head`` (when ``auto``) -> ``rpq_3p0`` (falls back to ``int8_per_row`` if shape not div64)
+        - ``vision_tower`` (when ``auto``) -> ``rpq_2p5`` (falls back to ``int8_per_row`` if shape not div64)
+        - ``embed_tokens`` -> ``int8_per_row`` (zero wired GPU VRAM under CPU mmap)
+        - MoE dense trunk (attn / shared_expert / dense early layers) stays ``int8_per_row`` via ``dense_dtype='auto'``
+          while routed experts use ``rpq_2p5``.
+    """
+    uc = str(ultra_compact).lower()
+    if uc not in ("auto", "on", "off"):
+        raise ValueError(f"Invalid ultra_compact={ultra_compact!r}; choose from 'auto', 'on', 'off'")
+    enabled = (profile == "rpq_2p5") if uc == "auto" else (uc == "on")
+    if enabled:
+        eff_lm = "rpq_3p0" if lm_head_dtype == "auto" else lm_head_dtype
+        eff_vis = "rpq_2p5" if vision_dtype == "auto" else vision_dtype
+    else:
+        eff_lm = embed_dtype if lm_head_dtype == "auto" else lm_head_dtype
+        eff_vis = "keep" if vision_dtype == "auto" else vision_dtype
+    return enabled, eff_lm, eff_vis
+
+
 def _is_vision_linear_name(name: str) -> bool:
     if not name.endswith(".weight"):
         return False
@@ -871,6 +922,7 @@ def _resolve_model_allocation(
     alloc_strategy: str,
     protect_boundary_layers: bool,
     embed_dtype: str,
+    ultra_compact_enabled: bool = False,
 ) -> Tuple[Dict[str, str], Optional[Dict[str, Any]], bool]:
     """
     Build per-tensor rate map (mapping canonical tensor prefix -> rate in
@@ -891,7 +943,8 @@ def _resolve_model_allocation(
             role = classify_tensor_role(full_name)
             if role == "routed_expert":
                 has_moe = True
-            locked = INT8_PER_ROW_RATE if _matches_any_pattern(full_name, int8_patterns) else None
+            protect_kv = ultra_compact_enabled and _is_kv_proj_name(full_name)
+            locked = INT8_PER_ROW_RATE if (_matches_any_pattern(full_name, int8_patterns) or protect_kv) else None
             items.append(TensorAllocationItem(name=full_name, shape=shape, role=role, layer_idx=lid, locked_profile=locked))
         for _, full_p, mod, pname in exp_3d:
             shape = tuple(int(d) for d in getattr(mod, pname).shape)
@@ -902,8 +955,8 @@ def _resolve_model_allocation(
     if allocation_plan is not None:
         rates, meta = load_allocation_plan(allocation_plan)
         for it in items:
-            if it.locked_profile is not None:
-                rates[it.name] = it.locked_profile
+            if _matches_any_pattern(it.name, int8_patterns):
+                rates[it.name] = INT8_PER_ROW_RATE
         return rates, meta, has_moe
 
     if target_size is not None:
@@ -966,8 +1019,13 @@ def _resolve_model_allocation(
     for r in rates.values():
         rate_counts[r] = rate_counts.get(r, 0) + 1
     meta = {
-        "strategy": "aplus_fixed_profile" if (has_moe and dense_dtype in ("auto", INT8_PER_ROW_RATE)) else "fixed_profile",
+        "strategy": (
+            "ultra_compact_2p5"
+            if ultra_compact_enabled
+            else ("aplus_fixed_profile" if (has_moe and dense_dtype in ("auto", INT8_PER_ROW_RATE)) else "fixed_profile")
+        ),
         "default_profile": profile,
+        "ultra_compact": bool(ultra_compact_enabled),
         "dense_dtype": (INT8_PER_ROW_RATE if (has_moe and dense_dtype == "auto") else dense_dtype),
         "protect_boundary_layers": bool(protect_boundary_layers),
         "rate_counts": rate_counts,
@@ -1021,7 +1079,8 @@ def quantize_hf_sequential_xq(
     act_mode: str = "a8_b128",
     embed_dtype: str = "int8_per_row",
     lm_head_dtype: str = "auto",
-    vision_dtype: str = "keep",
+    vision_dtype: str = "auto",
+    ultra_compact: str = "auto",
     device: str = "auto",
     n_starts: int = 2,
     calibrate_unit: bool = False,
@@ -1218,7 +1277,14 @@ def quantize_hf_sequential_xq(
         )
     _log(f"[CALIB] Token matrix shape={tuple(c_ids.shape)} ({c_ids.numel():,} tokens, sha256={calib_sha[:12]}...)")
 
-    # 3. Resolve per-tensor allocation (S4X Standard A+ with int8_per_row preservation)
+    # 3. Resolve per-tensor allocation (S4X Standard A+ & 2.5 bpw Ultra-Compact Default)
+    ultra_compact_enabled, eff_lm_head_dtype, eff_vision_dtype = resolve_ultra_compact_defaults(
+        prof.name,
+        ultra_compact=ultra_compact,
+        lm_head_dtype=lm_head_dtype,
+        vision_dtype=vision_dtype,
+        embed_dtype=embed_dtype,
+    )
     per_tensor_rates, alloc_meta, has_moe = _resolve_model_allocation(
         model,
         layers_prefix,
@@ -1233,6 +1299,7 @@ def quantize_hf_sequential_xq(
         alloc_strategy=alloc_strategy,
         protect_boundary_layers=protect_boundary_layers,
         embed_dtype=embed_dtype,
+        ultra_compact_enabled=ultra_compact_enabled,
     )
     eff_dense_dtype = (
         INT8_PER_ROW_RATE
@@ -1240,11 +1307,11 @@ def quantize_hf_sequential_xq(
         else (prof.name if dense_dtype in ("auto", "profile") else dense_dtype)
     )
     _log(
-        f"[ALLOC] moe={has_moe} | dense_dtype={eff_dense_dtype} | "
+        f"[ALLOC] moe={has_moe} | ultra_compact={ultra_compact_enabled} | dense_dtype={eff_dense_dtype} | "
+        f"lm_head={eff_lm_head_dtype} | vision={eff_vision_dtype} | "
         f"rates={alloc_meta.get('rate_counts') if alloc_meta else {}}"
     )
 
-    eff_lm_head_dtype = embed_dtype if lm_head_dtype == "auto" else lm_head_dtype
     cfg_fingerprint = compute_config_fingerprint(
         {
             "model": str(model_arg),
@@ -1255,7 +1322,7 @@ def quantize_hf_sequential_xq(
             "dense_dtype": eff_dense_dtype,
             "embed_dtype": embed_dtype,
             "lm_head_dtype": eff_lm_head_dtype,
-            "vision_dtype": vision_dtype,
+            "vision_dtype": eff_vision_dtype,
             "apply_rht": bool(apply_rht),
             "n_starts": int(n_starts),
             "calibrate_unit": bool(calibrate_unit),
@@ -2168,10 +2235,10 @@ def quantize_hf_sequential_xq(
             _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
             embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(t_val.shape[0]), int(t_val.shape[1])]}
             return
-        elif is_vis and not skipped and vision_dtype != "keep":
+        elif is_vis and not skipped and eff_vision_dtype != "keep":
             pref = pname[:-7]
-            if vision_dtype in PROFILES and (int(t_val.shape[0]) % 64 == 0 and int(t_val.shape[1]) % 64 == 0):
-                _quantize_non_layer_trellis(pref, t_val, vision_dtype)
+            if eff_vision_dtype in PROFILES and (int(t_val.shape[0]) % 64 == 0 and int(t_val.shape[1]) % 64 == 0):
+                _quantize_non_layer_trellis(pref, t_val, eff_vision_dtype)
                 return
             # Fallback to int8_per_row for non-div64 vision weights (e.g. patch_embedding) or when vision_dtype=int8_per_row
             q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
@@ -2330,8 +2397,11 @@ def quantize_hf_sequential_xq(
         "model": str(model_arg),
         "output_dir": str(out_path),
         "profile": prof.name,
+        "ultra_compact": bool(ultra_compact_enabled),
         "dense_dtype": eff_dense_dtype,
         "embed_dtype": embed_dtype,
+        "lm_head_dtype": eff_lm_head_dtype,
+        "vision_dtype": eff_vision_dtype,
         "device": str(dev),
         "num_layers": num_layers,
         "n_shards": len(shard_infos),

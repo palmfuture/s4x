@@ -1342,6 +1342,196 @@ def test_14_low_memory_streaming_and_nvme_xq_0bit_parity() -> None:
         print("  PASS --low-memory (CPU FP64 Cholesky + Row/Col LDLQ + Shared H + NVMe X_q pause/resume): 0-bit identical!")
 
 
+def test_15_rpq_2p5_ultra_compact_default_dense_vlm_and_moe() -> None:
+    print("[Test 15] S4X 2.5 bpw Ultra-Compact Default (Dense+VLM, MoE+VLM, and --ultra-compact off override)")
+    # 1. Pure-CPU weight-only check (no PyTorch required)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src_vlm"
+        out_uc = Path(tmp) / "out_2p5_uc"
+        out_3p0 = Path(tmp) / "out_3p0"
+        src.mkdir()
+
+        def _f32_rt(rows: int, cols: int, seed: int) -> RawTensor:
+            m = _gaussian_matrix(rows, cols, seed=seed)
+            return RawTensor.from_f32_list([v for row in m for v in row], (rows, cols))
+
+        tensors = {
+            "model.embed_tokens.weight": _f32_rt(64, 128, 1),
+            "model.layers.0.self_attn.q_proj.weight": _f32_rt(128, 128, 2),
+            "model.layers.0.self_attn.k_proj.weight": _f32_rt(128, 128, 3),
+            "model.layers.0.self_attn.v_proj.weight": _f32_rt(128, 128, 4),
+            "model.layers.0.mlp.down_proj.weight": _f32_rt(128, 128, 5),
+            "model.vision_tower.blocks.0.attn.q_proj.weight": _f32_rt(128, 128, 6),
+            "model.vision_tower.blocks.0.mlp.non_div64.weight": _f32_rt(32, 64, 7),
+            "lm_head.weight": _f32_rt(64, 128, 8),
+            "model.norm.weight": RawTensor.from_f32_list([1.0] * 128, (128,)),
+        }
+        write_aligned_safetensors(tensors, src / "model.safetensors")
+        (src / "config.json").write_text(json.dumps({"model_type": "dummy_vlm", "hidden_size": 128}) + "\n")
+
+        # Default --profile rpq_2p5 enables Ultra-Compact automatically
+        quantize_checkpoint(str(src), str(out_uc), profile="rpq_2p5", device="cpu", n_starts=1, quiet=True)
+        man_uc = json.loads((out_uc / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_uc["layers"]["model.layers.0.self_attn.q_proj"]["profile"] == "rpq_2p5"
+        assert man_uc["layers"]["model.layers.0.mlp.down_proj"]["profile"] == "rpq_2p5"
+        assert man_uc["layers"]["model.layers.0.self_attn.k_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_uc["layers"]["model.layers.0.self_attn.v_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_uc["layers"]["lm_head"]["profile"] == "rpq_3p0"
+        assert man_uc["layers"]["model.vision_tower.blocks.0.attn.q_proj"]["profile"] == "rpq_2p5"
+        assert man_uc["layers"]["model.vision_tower.blocks.0.mlp.non_div64"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_uc["embeddings"]["model.embed_tokens"]["dtype"] == INT8_PER_ROW_RATE
+        assert cli_main(["verify", str(out_uc)]) == 0
+
+        # Non-2.5 profile (rpq_3p0) keeps standard defaults
+        quantize_checkpoint(str(src), str(out_3p0), profile="rpq_3p0", device="cpu", n_starts=1, quiet=True)
+        man_3p0 = json.loads((out_3p0 / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_3p0["layers"]["model.layers.0.self_attn.k_proj"]["profile"] == "rpq_3p0"
+        assert "lm_head" in man_3p0["embeddings"] and man_3p0["embeddings"]["lm_head"]["dtype"] == INT8_PER_ROW_RATE
+        assert "model.vision_tower.blocks.0.attn.q_proj" not in man_3p0["layers"]
+        assert cli_main(["verify", str(out_3p0)]) == 0
+
+    try:
+        import torch
+        import torch.nn as nn
+    except ImportError:
+        print("  PASS CPU weight-only 2.5 bpw Ultra-Compact Default OK (SKIP torch sequential check)")
+        return
+
+    from hf_sequential import quantize_hf_sequential_xq
+
+    class _DummyVLMBlock(nn.Module):
+        def __init__(self, d: int = 128) -> None:
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.q_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.k_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.v_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.up_proj = nn.Linear(d, d, bias=False)
+            self.mlp.down_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, x: torch.Tensor, **kwargs) -> torch.Tensor:
+            a = self.self_attn.o_proj((self.self_attn.q_proj(x) + self.self_attn.k_proj(x) + self.self_attn.v_proj(x)) * 0.33)
+            return x + a + self.mlp.down_proj(torch.nn.functional.silu(self.mlp.up_proj(x)))
+
+    class _DummyDenseVLM(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed_tokens = nn.Embedding(64, 128)
+            self.model.layers = nn.ModuleList([_DummyVLMBlock(128) for _ in range(2)])
+            self.model.norm = nn.LayerNorm(128)
+            self.vision_tower = nn.Module()
+            self.vision_tower.proj_ok = nn.Linear(128, 128, bias=False)
+            self.vision_tower.proj_odd = nn.Linear(64, 32, bias=False)
+            self.lm_head = nn.Linear(128, 64, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.model.embed_tokens(input_ids)
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    class _DummyMoEVLMBlock(nn.Module):
+        def __init__(self, d: int = 128, n_experts: int = 2) -> None:
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.q_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.k_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.v_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.gate = nn.Linear(d, n_experts, bias=False)
+            self.mlp.shared_expert = nn.ModuleDict({"down_proj": nn.Linear(d, d, bias=False)})
+            self.mlp.experts = nn.ModuleList([
+                nn.ModuleDict({"up_proj": nn.Linear(d, d, bias=False), "down_proj": nn.Linear(d, d, bias=False)})
+                for _ in range(n_experts)
+            ])
+
+        def forward(self, x: torch.Tensor, **kwargs) -> torch.Tensor:
+            a = self.self_attn.o_proj((self.self_attn.q_proj(x) + self.self_attn.k_proj(x) + self.self_attn.v_proj(x)) * 0.33)
+            h = x + a + self.mlp.shared_expert["down_proj"](x) * 0.1
+            top = self.mlp.gate(h).argmax(dim=-1)
+            out = torch.zeros_like(h)
+            for ei, exp in enumerate(self.mlp.experts):
+                mask = (top == ei)
+                if mask.any():
+                    out[mask] = exp["down_proj"](torch.nn.functional.silu(exp["up_proj"](h[mask])))
+            return h + out
+
+    class _DummyMoEVLM(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed_tokens = nn.Embedding(64, 128)
+            self.model.layers = nn.ModuleList([_DummyMoEVLMBlock(128) for _ in range(2)])
+            self.model.norm = nn.LayerNorm(128)
+            self.vision_tower = nn.Module()
+            self.vision_tower.proj_ok = nn.Linear(128, 128, bias=False)
+            self.lm_head = nn.Linear(128, 64, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.model.embed_tokens(input_ids)
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        torch.manual_seed(2026)
+        calib_ids = torch.randint(0, 64, (2, 16), dtype=torch.long)
+
+        # Dense+VLM sequential with ONLY profile='rpq_2p5' (zero extra flags)
+        out_dv = Path(tmp) / "seq_dense_vlm_2p5"
+        res_dv = quantize_hf_sequential_xq(
+            "dummy-dense-vlm", str(out_dv), model_obj=_DummyDenseVLM(), calib_ids=calib_ids,
+            profile="rpq_2p5", device="cpu", n_starts=1, xq_dtype="fp32", quiet=True,
+        )
+        assert res_dv["ultra_compact"] is True
+        assert res_dv["lm_head_dtype"] == "rpq_3p0"
+        assert res_dv["vision_dtype"] == "rpq_2p5"
+        man_dv = json.loads((out_dv / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_dv["layers"]["model.layers.0.self_attn.q_proj"]["profile"] == "rpq_2p5"
+        assert man_dv["layers"]["model.layers.0.self_attn.k_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_dv["layers"]["model.layers.0.self_attn.v_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_dv["layers"]["model.layers.1.mlp.down_proj"]["profile"] == "rpq_2p5"
+        assert man_dv["layers"]["lm_head"]["profile"] == "rpq_3p0"
+        assert man_dv["layers"]["vision_tower.proj_ok"]["profile"] == "rpq_2p5"
+        assert man_dv["layers"]["vision_tower.proj_odd"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_dv["embeddings"]["model.embed_tokens"]["dtype"] == INT8_PER_ROW_RATE
+        assert cli_main(["verify", str(out_dv)]) == 0
+
+        # MoE+VLM sequential with ONLY profile='rpq_2p5' (zero extra flags)
+        out_mv = Path(tmp) / "seq_moe_vlm_2p5"
+        res_mv = quantize_hf_sequential_xq(
+            "dummy-moe-vlm", str(out_mv), model_obj=_DummyMoEVLM(), calib_ids=calib_ids,
+            profile="rpq_2p5", device="cpu", n_starts=1, xq_dtype="fp32", quiet=True,
+        )
+        assert res_mv["ultra_compact"] is True
+        assert res_mv["dense_dtype"] == INT8_PER_ROW_RATE
+        man_mv = json.loads((out_mv / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_mv["layers"]["model.layers.0.self_attn.q_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_mv["layers"]["model.layers.0.mlp.shared_expert.down_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_mv["layers"]["model.layers.0.mlp.experts.0.down_proj"]["profile"] == "rpq_2p5"
+        assert man_mv["layers"]["lm_head"]["profile"] == "rpq_3p0"
+        assert man_mv["layers"]["vision_tower.proj_ok"]["profile"] == "rpq_2p5"
+        assert cli_main(["verify", str(out_mv)]) == 0
+
+        # Explicit --ultra-compact off disables Ultra-Compact on rpq_2p5
+        out_off = Path(tmp) / "seq_dense_vlm_2p5_off"
+        res_off = quantize_hf_sequential_xq(
+            "dummy-dense-vlm", str(out_off), model_obj=_DummyDenseVLM(), calib_ids=calib_ids,
+            profile="rpq_2p5", ultra_compact="off", device="cpu", n_starts=1, xq_dtype="fp32", quiet=True,
+        )
+        assert res_off["ultra_compact"] is False
+        man_off = json.loads((out_off / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_off["layers"]["model.layers.0.self_attn.k_proj"]["profile"] == "rpq_2p5"
+        assert "lm_head" in man_off["embeddings"] and man_off["embeddings"]["lm_head"]["dtype"] == INT8_PER_ROW_RATE
+        assert "vision_tower.proj_ok" not in man_off["layers"]
+        assert cli_main(["verify", str(out_off)]) == 0
+        print("  PASS 2.5 bpw Ultra-Compact Default verified across Dense+VLM, MoE+VLM, weight-only & --ultra-compact off!")
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -1358,7 +1548,8 @@ def main() -> int:
     test_12_sequential_xq_ptq_and_recipes()
     test_13_cli_subcommands_int8_and_resumable_sequential_xq()
     test_14_low_memory_streaming_and_nvme_xq_0bit_parity()
-    print("=== ALL 14 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_15_rpq_2p5_ultra_compact_default_dense_vlm_and_moe()
+    print("=== ALL 15 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

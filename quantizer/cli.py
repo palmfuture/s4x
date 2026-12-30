@@ -205,6 +205,57 @@ def _is_skipped(name: str, skip_patterns: Sequence[str]) -> bool:
     return any(pat and (pat in name) for pat in skip_patterns)
 
 
+KV_PROJ_LEAF_NAMES = (
+    "k_proj",
+    "v_proj",
+    "kv_a_proj_with_mqa",
+    "kv_b_proj",
+    "k_b_proj",
+    "key_proj",
+    "value_proj",
+)
+
+
+def _is_kv_proj_name(name: str) -> bool:
+    prefix = name[:-7] if name.endswith(".weight") else name
+    leaf = prefix.lower().rsplit(".", 1)[-1]
+    return leaf in KV_PROJ_LEAF_NAMES
+
+
+def _is_vision_linear_name(name: str) -> bool:
+    if not name.endswith(".weight"):
+        return False
+    low = name.lower()
+    if not any(tok in low for tok in ("vision_tower", "vision_model", "visual.", "multi_modal_projector", "vision_encoder")):
+        return False
+    if _is_embed_weight(name) or _is_norm_weight(name):
+        return False
+    if any(tok in low for tok in ("patch_embed", "position_embedding", "pos_embed", "class_embedding", "cls_token")):
+        return False
+    return True
+
+
+def _resolve_ultra_compact_defaults(
+    profile: str,
+    *,
+    ultra_compact: str = "auto",
+    lm_head_dtype: str = "auto",
+    vision_dtype: str = "auto",
+    embed_dtype: str = "int8_per_row",
+) -> Tuple[bool, str, str]:
+    uc = str(ultra_compact).lower()
+    if uc not in ("auto", "on", "off"):
+        raise ValueError(f"Invalid ultra_compact={ultra_compact!r}; choose from 'auto', 'on', 'off'")
+    enabled = (profile == "rpq_2p5") if uc == "auto" else (uc == "on")
+    if enabled:
+        eff_lm = "rpq_3p0" if lm_head_dtype == "auto" else lm_head_dtype
+        eff_vis = "rpq_2p5" if vision_dtype == "auto" else vision_dtype
+    else:
+        eff_lm = embed_dtype if lm_head_dtype == "auto" else lm_head_dtype
+        eff_vis = "keep" if vision_dtype == "auto" else vision_dtype
+    return enabled, eff_lm, eff_vis
+
+
 def _is_eligible_linear_weight(name: str, shape: Tuple[int, ...], apply_rht: bool, skip_patterns: Sequence[str]) -> bool:
     if not name.endswith(".weight"):
         return False
@@ -259,6 +310,9 @@ def quantize_checkpoint(
     profile: str = "rpq_3p0",
     act_mode: str = "a8_b128",
     embed_dtype: str = "int8_per_row",
+    lm_head_dtype: str = "auto",
+    vision_dtype: str = "auto",
+    ultra_compact: str = "auto",
     dense_dtype: str = "auto",
     device: str = "auto",
     n_starts: int = 2,
@@ -276,6 +330,13 @@ def quantize_checkpoint(
     """Quantize a HuggingFace Transformer checkpoint layer-by-layer into 256 B-aligned S4X-RPQ v1.1 (weight-only)."""
     t0 = time.time()
     prof = get_profile(profile)
+    ultra_compact_enabled, eff_lm_head_dtype, eff_vision_dtype = _resolve_ultra_compact_defaults(
+        prof.name,
+        ultra_compact=ultra_compact,
+        lm_head_dtype=lm_head_dtype,
+        vision_dtype=vision_dtype,
+        embed_dtype=embed_dtype,
+    )
     resolved_device = _resolve_device(device)
     model_dir = _resolve_model_dir(model_arg)
     out_path = Path(output_dir)
@@ -287,6 +348,10 @@ def quantize_checkpoint(
     rht = TwoSidedRHT(device=resolved_device)
 
     all_items = _iter_checkpoint_tensors(model_dir, use_torch=use_torch)
+    has_moe = any(
+        classify_tensor_role(n[:-7] if n.endswith(".weight") else n) == "routed_expert"
+        for n, _ in all_items
+    )
 
     per_tensor_profiles: Dict[str, str] = {}
     alloc_meta: Optional[Dict[str, Any]] = None
@@ -334,6 +399,41 @@ def quantize_checkpoint(
     n_embed = 0
     n_kept = 0
 
+    def _encode_trellis_tensor(prefix: str, tensor: Any, shape: Tuple[int, ...], layer_prof: Any) -> None:
+        nonlocal n_linear
+        if use_torch and isinstance(tensor, torch.Tensor):
+            w_dev = tensor.to(device=resolved_device, dtype=torch.float32)
+            res = quantize_linear_weight(
+                w_dev,
+                profile=layer_prof,
+                rht=rht,
+                n_starts=n_starts,
+                apply_rht=apply_rht,
+                calibrate=calibrate_unit,
+            )
+            export_tensors[f"{prefix}.q_data"] = res["q_data"]
+            export_tensors[f"{prefix}.s_row_eff"] = res["s_row_eff"]
+        else:
+            mat = raw_tensor_to_f32_2d(tensor) if isinstance(tensor, RawTensor) else tensor
+            res = quantize_linear_weight(
+                mat,
+                profile=layer_prof,
+                rht=rht,
+                n_starts=n_starts,
+                apply_rht=apply_rht,
+                calibrate=calibrate_unit,
+            )
+            export_tensors[f"{prefix}.q_data"] = RawTensor.from_u8_bytes(res["q_data"], res["q_data_shape"])
+            export_tensors[f"{prefix}.s_row_eff"] = RawTensor.from_f32_list(res["s_row_eff"], (shape[0],))
+        layers_meta[prefix] = build_layer_manifest_entry(prefix, shape, layer_prof)
+        sqnr_values.append(res["sqnr_db"])
+        n_linear += 1
+        if not quiet:
+            print(
+                f"  [linear] {prefix:48s} shape={str(list(shape)):14s} "
+                f"profile={layer_prof.name} sqnr={res['sqnr_db']:.2f} dB"
+            )
+
     for name, tensor in all_items:
         if use_torch and isinstance(tensor, torch.Tensor):
             shape = tuple(int(d) for d in tensor.shape)
@@ -342,9 +442,55 @@ def quantize_checkpoint(
         else:
             shape = tuple(int(d) for d in tensor.shape)
 
+        is_vis = _is_vision_linear_name(name) and len(shape) == 2 and not _is_skipped(name, skip_list)
+        is_lm = _is_embed_weight(name) and ("lm_head" in name or "embed_out" in name) and len(shape) == 2 and not _is_skipped(name, skip_list)
+
+        if is_vis and allocation_plan is None:
+            prefix = name[:-7]
+            if eff_vision_dtype == "keep":
+                export_tensors[name] = tensor
+                n_kept += 1
+                continue
+            if eff_vision_dtype in PROFILES and (shape[0] % 64 == 0 and shape[1] % 64 == 0):
+                _encode_trellis_tensor(prefix, tensor, shape, get_profile(eff_vision_dtype))
+                continue
+            q_i8, scale_f32, _ = quantize_per_row_symmetric_int8(tensor)
+            export_tensors[f"{prefix}.weight_i8"] = q_i8
+            export_tensors[f"{prefix}.scale_f32"] = scale_f32
+            layers_meta[prefix] = build_layer_manifest_entry(prefix, shape, INT8_PER_ROW_RATE)
+            n_int8_linear += 1
+            if not quiet:
+                print(f"  [vis-i8] {prefix:48s} shape={str(list(shape)):14s} dtype=int8_per_row")
+            continue
+
+        if is_lm:
+            prefix = name[:-7]
+            if eff_lm_head_dtype in PROFILES and (shape[0] % 64 == 0 and shape[1] % 64 == 0):
+                _encode_trellis_tensor(prefix, tensor, shape, get_profile(eff_lm_head_dtype))
+                continue
+            if eff_lm_head_dtype == INT8_PER_ROW_RATE or (eff_lm_head_dtype in PROFILES):
+                q_i8, scale_f32, _ = quantize_per_row_symmetric_int8(tensor)
+                export_tensors[f"{prefix}.weight_i8"] = q_i8
+                export_tensors[f"{prefix}.scale_f32"] = scale_f32
+                embed_meta[prefix] = {"dtype": "int8_per_row", "shape": list(shape)}
+                n_embed += 1
+                if not quiet:
+                    print(f"  [lmhead] {prefix:48s} shape={str(list(shape)):14s} dtype=int8_per_row")
+                continue
+            export_tensors[name] = tensor
+            n_kept += 1
+            continue
+
         if _is_eligible_linear_weight(name, shape, apply_rht=apply_rht, skip_patterns=skip_list):
             prefix = name[:-7]
+            role = classify_tensor_role(prefix)
             if _is_skipped(prefix, int8_list) or _is_skipped(name, int8_list):
+                rate_str = INT8_PER_ROW_RATE
+            elif allocation_plan is not None or target_size is not None:
+                rate_str = per_tensor_profiles.get(prefix, per_tensor_profiles.get(name, prof.name))
+            elif has_moe and role != "routed_expert" and dense_dtype in ("auto", INT8_PER_ROW_RATE):
+                rate_str = INT8_PER_ROW_RATE
+            elif ultra_compact_enabled and _is_kv_proj_name(prefix):
                 rate_str = INT8_PER_ROW_RATE
             else:
                 rate_str = per_tensor_profiles.get(prefix, per_tensor_profiles.get(name, prof.name))
@@ -359,40 +505,7 @@ def quantize_checkpoint(
                     print(f"  [int8  ] {prefix:48s} shape={str(list(shape)):14s} dtype=int8_per_row")
                 continue
 
-            layer_prof = get_profile(rate_str)
-            if use_torch and isinstance(tensor, torch.Tensor):
-                w_dev = tensor.to(device=resolved_device, dtype=torch.float32)
-                res = quantize_linear_weight(
-                    w_dev,
-                    profile=layer_prof,
-                    rht=rht,
-                    n_starts=n_starts,
-                    apply_rht=apply_rht,
-                    calibrate=calibrate_unit,
-                )
-                export_tensors[f"{prefix}.q_data"] = res["q_data"]
-                export_tensors[f"{prefix}.s_row_eff"] = res["s_row_eff"]
-            else:
-                mat = raw_tensor_to_f32_2d(tensor) if isinstance(tensor, RawTensor) else tensor
-                res = quantize_linear_weight(
-                    mat,
-                    profile=layer_prof,
-                    rht=rht,
-                    n_starts=n_starts,
-                    apply_rht=apply_rht,
-                    calibrate=calibrate_unit,
-                )
-                export_tensors[f"{prefix}.q_data"] = RawTensor.from_u8_bytes(res["q_data"], res["q_data_shape"])
-                export_tensors[f"{prefix}.s_row_eff"] = RawTensor.from_f32_list(res["s_row_eff"], (shape[0],))
-
-            layers_meta[prefix] = build_layer_manifest_entry(prefix, shape, layer_prof)
-            sqnr_values.append(res["sqnr_db"])
-            n_linear += 1
-            if not quiet:
-                print(
-                    f"  [linear] {prefix:48s} shape={str(list(shape)):14s} "
-                    f"profile={layer_prof.name} sqnr={res['sqnr_db']:.2f} dB"
-                )
+            _encode_trellis_tensor(prefix, tensor, shape, get_profile(rate_str))
         elif _is_embed_weight(name) and embed_dtype == "int8_per_row" and len(shape) == 2 and not _is_skipped(name, skip_list):
             prefix = name[:-7]
             q_i8, scale_f32, _ = quantize_per_row_symmetric_int8(tensor)
@@ -674,13 +787,30 @@ def _add_quantize_arguments(parser: argparse.ArgumentParser, default_mode: str =
         "--lm-head-dtype",
         default="auto",
         choices=["auto", "keep", INT8_PER_ROW_RATE, *sorted(PROFILES.keys())],
-        help="Output lm_head storage mode: 'auto' (follows --embed-dtype), 'keep', 'int8_per_row', or S4X trellis profile (e.g. 'rpq_3p0').",
+        help=(
+            "Output lm_head storage mode: 'auto' uses 'rpq_3p0' when 2.5 bpw Ultra-Compact is active "
+            "(fallback int8_per_row if shape not div64) and follows --embed-dtype otherwise; "
+            "or explicitly set 'keep', 'int8_per_row', or any S4X trellis profile."
+        ),
     )
     parser.add_argument(
         "--vision-dtype",
-        default="keep",
-        choices=["keep", INT8_PER_ROW_RATE, *sorted(PROFILES.keys())],
-        help="Vision tower linear weight storage mode for VLMs: 'keep', 'int8_per_row', or S4X trellis profile (e.g. 'rpq_2p5'; non-div64 weights fall back to int8_per_row).",
+        default="auto",
+        choices=["auto", "keep", INT8_PER_ROW_RATE, *sorted(PROFILES.keys())],
+        help=(
+            "Vision tower linear weight storage mode for VLMs: 'auto' uses 'rpq_2p5' when 2.5 bpw Ultra-Compact "
+            "is active (non-div64 weights fall back to int8_per_row) and 'keep' otherwise."
+        ),
+    )
+    parser.add_argument(
+        "--ultra-compact",
+        default="auto",
+        choices=["auto", "on", "off"],
+        help=(
+            "S4X 2.5 bpw Ultra-Compact preset (decoder k/v_proj=int8_per_row, lm_head=rpq_3p0, "
+            "vision_tower=rpq_2p5, embed_tokens=int8_per_row, MoE trunk=int8_per_row). "
+            "'auto' enables automatically when --profile rpq_2p5 (default: auto)."
+        ),
     )
     parser.add_argument(
         "--device",
@@ -911,6 +1041,7 @@ def _dispatch_quantize(args: argparse.Namespace) -> int:
             embed_dtype=args.embed_dtype,
             lm_head_dtype=args.lm_head_dtype,
             vision_dtype=args.vision_dtype,
+            ultra_compact=args.ultra_compact,
             device=args.device,
             n_starts=args.n_starts,
             calibrate_unit=args.calibrate_unit,
@@ -958,6 +1089,9 @@ def _dispatch_quantize(args: argparse.Namespace) -> int:
         profile=args.profile,
         act_mode=args.act_mode,
         embed_dtype=args.embed_dtype,
+        lm_head_dtype=args.lm_head_dtype,
+        vision_dtype=args.vision_dtype,
+        ultra_compact=args.ultra_compact,
         dense_dtype=args.dense_dtype,
         device=args.device,
         n_starts=args.n_starts,

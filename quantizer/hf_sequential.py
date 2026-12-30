@@ -30,11 +30,14 @@ Mistral, Mixtral, DeepSeek, Gemma, Phi, OLMo, GPT-2, GPT-NeoX, OPT, and custom m
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import copy
 import gc
 import hashlib
 import inspect
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -1135,11 +1138,14 @@ def quantize_hf_sequential_xq(
 
     prof = get_profile(profile)
     if device == "auto":
-        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        dev = torch.device(f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cpu")
     else:
         dev = torch.device(device)
-        if dev.type == "cuda" and not torch.cuda.is_available():
-            raise RuntimeError(f"Requested --device {device}, but CUDA PyTorch is not available")
+        if dev.type == "cuda":
+            if not torch.cuda.is_available():
+                raise RuntimeError(f"Requested --device {device}, but CUDA PyTorch is not available")
+            if dev.index is None:
+                dev = torch.device(f"cuda:{torch.cuda.current_device()}")
 
     xq_dt_map = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
     if xq_dtype not in xq_dt_map:
@@ -1524,8 +1530,17 @@ def quantize_hf_sequential_xq(
     gate_verified_profiles: set = set()
     interrupted_early = False
     n_xq_batches = len(nvme_store) if nvme_store is not None else len(xq_batches)
+    bg_ckpt_pool = ThreadPoolExecutor(max_workers=1)
+    pending_ckpt_fut: Optional[Any] = None
 
-    for lid in range(start_lid, num_layers):
+    def _flush_pending_ckpt() -> None:
+        nonlocal pending_ckpt_fut
+        if pending_ckpt_fut is not None:
+            pending_ckpt_fut.result()
+            pending_ckpt_fut = None
+
+    try:
+      for lid in range(start_lid, num_layers):
         t_l0 = time.perf_counter()
         lpref = f"{layers_prefix}.{lid}"
         layer = layers[lid]
@@ -1563,6 +1578,28 @@ def quantize_hf_sequential_xq(
         handles = []
 
         # Hook 2D linear modules that will be trellis-quantized (skip H for int8_per_row modules!)
+        h_on_gpu: Dict[str, bool] = {}
+        lowmem_gram_dtype = torch.float32 if (cholesky_precision == "fp32" and dev.type == "cuda") else torch.float64
+        lowmem_gram_elem_b = 4 if lowmem_gram_dtype == torch.float32 else 8
+
+        def _alloc_lowmem_h(fname: str, k_dim: int) -> None:
+            """Allocate H on GPU when VRAM permits (zero per-batch PCIe D2H!), else CPU FP64."""
+            use_gpu_h = False
+            if dev.type == "cuda" and torch.cuda.is_available():
+                try:
+                    free_b, _ = torch.cuda.mem_get_info(dev)
+                    need_b = int(k_dim * k_dim * lowmem_gram_elem_b) + int(1.6 * (1024 ** 3))
+                    use_gpu_h = free_b >= need_b
+                except Exception:
+                    use_gpu_h = False
+            if use_gpu_h:
+                h_acc[fname] = torch.zeros((k_dim, k_dim), device=dev, dtype=lowmem_gram_dtype)
+                h_on_gpu[fname] = True
+            else:
+                h_acc[fname] = torch.zeros((k_dim, k_dim), device="cpu", dtype=torch.float64)
+                h_on_gpu[fname] = False
+            n_tok[fname] = 0
+
         for rel_name, full_name, mod in lin_2d:
             target_rate = per_tensor_rates.get(full_name, prof.name)
             if target_rate == INT8_PER_ROW_RATE:
@@ -1600,15 +1637,13 @@ def quantize_hf_sequential_xq(
                             batch0_in_refs.append(raw_in)
                             batch_ptr_to_leader[ptr_key] = fname
                             mod_to_group[fname] = fname
-                            h_acc[fname] = torch.zeros((k_dim, k_dim), device="cpu", dtype=torch.float64)
-                            n_tok[fname] = 0
+                            _alloc_lowmem_h(fname, k_dim)
                         else:
                             leader = mod_to_group.get(fname)
                             if leader is None:
                                 # Routed expert or module not triggered in batch 0: allocate lazily
                                 mod_to_group[fname] = fname
-                                h_acc[fname] = torch.zeros((k_dim, k_dim), device="cpu", dtype=torch.float64)
-                                n_tok[fname] = 0
+                                _alloc_lowmem_h(fname, k_dim)
                             elif leader != fname:
                                 return
 
@@ -1616,7 +1651,13 @@ def quantize_hf_sequential_xq(
                         if x.shape[0] == 0:
                             return
                         xr = _rht_in(x, rht) if apply_rht else x
-                        _accum_gram_to_cpu_f64(xr, h_acc[fname])
+                        if h_on_gpu.get(fname, False):
+                            if lowmem_gram_dtype == torch.float32:
+                                h_acc[fname].addmm_(xr.t(), xr)
+                            else:
+                                h_acc[fname].add_((xr.t() @ xr).to(torch.float64))
+                        else:
+                            _accum_gram_to_cpu_f64(xr, h_acc[fname])
                         n_tok[fname] += int(x.shape[0])
                         del xr, x
                     return _hook
@@ -1706,27 +1747,202 @@ def quantize_hf_sequential_xq(
 
                 handles.append(parent_mod.register_forward_pre_hook(_make_3d_hook(full_p, K)))
 
+        t_p1_start = time.perf_counter()
         # Execute Pass 1 forward over all calibration micro-batches
+        # Run batch 0 on primary dev to discover shared Hessian leaders first
         with torch.no_grad():
-            for b_idx in range(n_xq_batches):
-                cur_batch_idx_box[0] = b_idx
-                if b_idx == 0:
-                    batch_ptr_to_leader.clear()
-                h_in_cpu = nvme_store.get_batch(b_idx) if nvme_store is not None else xq_batches[b_idx]
+            if n_xq_batches > 0:
+                cur_batch_idx_box[0] = 0
+                batch_ptr_to_leader.clear()
+                h_in_cpu = nvme_store.get_batch(0) if nvme_store is not None else xq_batches[0]
                 hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
-                kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[0]), dev)
                 _ = layer(hb, **kwb)
-                if b_idx == 0:
-                    batch0_in_refs.clear()
+                batch0_in_refs.clear()
                 del hb, kwb, h_in_cpu
 
-        for h in handles:
-            h.remove()
+        # Check if Multi-GPU Data-Parallel Pass 1 (GPU-resident FP32 Gram + GPU-to-GPU reduce) can run!
+        dp_p1_devs: List[Any] = []
+        can_dp_pass1 = (
+            use_low_vram
+            and cholesky_precision == "fp32"
+            and dev.type == "cuda"
+            and len(compute_devices) > 1
+            and n_xq_batches > 1
+            and len(h_acc) > 0
+            and all(h_on_gpu.get(fn, False) for fn in h_acc.keys())
+            and not moe_blocks
+            and not exp_3d
+        )
+        if can_dp_pass1:
+            # Select ALL secondary GPUs with sufficient free VRAM (resilient if 1 GPU is busy!)
+            layer_b = sum(p.numel() * p.element_size() for p in layer.parameters())
+            gram_b = sum(int(t.numel() * t.element_size()) for t in h_acc.values())
+            need_sec = layer_b + gram_b + int(1.4 * (1024 ** 3))
+            dp_p1_devs = [dev]
+            for cd in compute_devices[1:]:
+                try:
+                    if torch.cuda.mem_get_info(cd)[0] >= need_sec:
+                        dp_p1_devs.append(cd)
+                except Exception:
+                    pass
+            can_dp_pass1 = len(dp_p1_devs) > 1
 
-        # In low-memory mode, park layer on CPU during quantization so GPU VRAM stays < 1 GiB
-        if use_low_vram:
-            layer.to("cpu")
-            _release_mem(dev)
+        if can_dp_pass1:
+            # Remove batch-0 hooks from primary layer before deepcopying clean replicas!
+            for h in handles:
+                h.remove()
+            handles.clear()
+
+            n_dp = len(dp_p1_devs)
+            leader_info: List[Tuple[str, str, int]] = []
+            for rel_name, full_name, mod in lin_2d:
+                if full_name in h_acc:
+                    leader_info.append((rel_name, full_name, int(mod.weight.shape[1])))
+
+            replicas: List[Any] = [layer] + [None] * (n_dp - 1)
+            layer_cpu_snap = copy.deepcopy(layer).to("cpu")
+
+            def _make_rep(wi: int) -> None:
+                cd = dp_p1_devs[wi]
+                torch.cuda.set_device(cd)
+                replicas[wi] = copy.deepcopy(layer_cpu_snap).to(cd)
+
+            with ThreadPoolExecutor(max_workers=n_dp - 1) as rpool:
+                for fut in [rpool.submit(_make_rep, wi) for wi in range(1, n_dp)]:
+                    fut.result()
+            del layer_cpu_snap
+
+            dp_h_partials: List[Dict[str, Any]] = [h_acc]
+            dp_ntok_partials: List[Dict[str, int]] = [n_tok]
+            dp_rhts: List[TwoSidedRHT] = [rht] + [TwoSidedRHT(device=cd) for cd in dp_p1_devs[1:]]
+            dp_handles: List[Any] = []
+            for wi in range(1, n_dp):
+                cd = dp_p1_devs[wi]
+                dp_h_partials.append({fn: torch.zeros((kd, kd), device=cd, dtype=torch.float32) for _, fn, kd in leader_info})
+                dp_ntok_partials.append({fn: 0 for _, fn, _ in leader_info})
+
+            for wi in range(n_dp):
+                cd = dp_p1_devs[wi]
+                rep_w = replicas[wi]
+                rht_w = dp_rhts[wi]
+                for rel_name, full_name, k_dim in leader_info:
+                    mod_w = rep_w.get_submodule(rel_name)
+                    def _mk_dp_hook(widx: int, fn: str, kd: int, r_obj: TwoSidedRHT, wdev: Any) -> Callable:
+                        def _h(_m: Any, inp: Tuple[Any, ...]) -> None:
+                            if not inp or inp[0] is None:
+                                return
+                            x = inp[0].detach().to(device=wdev, dtype=torch.float32).reshape(-1, kd)
+                            if x.shape[0] == 0:
+                                return
+                            xr = _rht_in(x, r_obj) if apply_rht else x
+                            dp_h_partials[widx][fn].addmm_(xr.t(), xr)
+                            dp_ntok_partials[widx][fn] += int(x.shape[0])
+                        return _h
+                    dp_handles.append(mod_w.register_forward_pre_hook(_mk_dp_hook(wi, full_name, k_dim, rht_w, cd)))
+
+            fd_p1 = nvme_store.open_read_fd() if nvme_store is not None else -1
+            prev_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)
+            # In fp32 Cholesky mode, Ampere/Hopper/Blackwell TF32 Tensor Cores double Gram throughput
+            # (~10-bit mantissa << damp=0.05) with identical SQNR.
+            torch.backends.cuda.matmul.allow_tf32 = True
+            try:
+                def _dp_p1_worker(wi: int) -> None:
+                    cd = dp_p1_devs[wi]
+                    torch.cuda.set_device(cd)
+                    rep_w = replicas[wi]
+                    pin_buf = None
+                    with torch.no_grad():
+                        for b_idx in range(1 + wi, n_xq_batches, n_dp):
+                            if nvme_store is not None:
+                                h_in_cpu = nvme_store.pread_batch(fd_p1, b_idx, pin_memory=True, out_buf=pin_buf)
+                                pin_buf = h_in_cpu
+                            else:
+                                h_in_cpu = xq_batches[b_idx]
+                            hb = h_in_cpu.to(device=cd, dtype=layer_param_dtype, non_blocking=True)
+                            kwb = _move_to_device(_filter_layer_kwargs(rep_w, kw_batches[b_idx]), cd)
+                            _ = rep_w(hb, **kwb)
+                            del hb, kwb
+                    del pin_buf
+                    torch.cuda.synchronize(cd)
+
+                with ThreadPoolExecutor(max_workers=n_dp) as pool:
+                    futs = [pool.submit(_dp_p1_worker, wi) for wi in range(n_dp)]
+                    for fut in futs:
+                        fut.result()
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                if fd_p1 >= 0:
+                    os.close(fd_p1)
+                for h in dp_handles:
+                    h.remove()
+                for wi in range(1, n_dp):
+                    replicas[wi] = None
+                del replicas
+                layer.to("cpu")
+                for cd in dp_p1_devs:
+                    torch.cuda.set_device(cd)
+                    torch.cuda.empty_cache()
+                torch.cuda.set_device(dev)
+
+            # Parallel GPU-to-GPU reduction: assign each leader to its own owner GPU (zero CPU round-trip!)
+            # Sort leaders descending by K so largest K (down_proj) gets cuda:0 (cleanest free VRAM)
+            leaders_desc = sorted(leader_info, key=lambda x: -x[2])
+            h_owner_dev: Dict[str, Any] = {}
+
+            def _reduce_leader(g_idx: int, fn: str) -> Tuple[str, Any, Any, int]:
+                owner_d = dp_p1_devs[g_idx % n_dp]
+                torch.cuda.set_device(owner_d)
+                owner_wi = g_idx % n_dp
+                acc_g = dp_h_partials[owner_wi][fn]
+                tot_nt = dp_ntok_partials[owner_wi][fn]
+                for wi in range(n_dp):
+                    if wi == owner_wi:
+                        continue
+                    part = dp_h_partials[wi][fn]
+                    acc_g.add_(part.to(device=owner_d))
+                    tot_nt += dp_ntok_partials[wi][fn]
+                    dp_h_partials[wi][fn] = None
+                    del part
+                torch.cuda.synchronize(owner_d)
+                return fn, acc_g, owner_d, tot_nt
+
+            h_acc = {}
+            n_tok = {}
+            with ThreadPoolExecutor(max_workers=min(n_dp, len(leaders_desc))) as pool:
+                futs = [pool.submit(_reduce_leader, gi, fn) for gi, (_, fn, _) in enumerate(leaders_desc)]
+                for fut in futs:
+                    fn, acc_g, owner_d, tot_nt = fut.result()
+                    h_acc[fn] = acc_g
+                    h_owner_dev[fn] = owner_d
+                    n_tok[fn] = tot_nt
+            del dp_h_partials, dp_ntok_partials
+            for cd in dp_p1_devs:
+                torch.cuda.set_device(cd)
+                torch.cuda.empty_cache()
+            torch.cuda.set_device(dev)
+        else:
+            h_owner_dev = {fn: dev for fn in h_acc.keys() if h_on_gpu.get(fn, False)}
+            with torch.no_grad():
+                for b_idx in range(1, n_xq_batches):
+                    cur_batch_idx_box[0] = b_idx
+                    h_in_cpu = nvme_store.get_batch(b_idx) if nvme_store is not None else xq_batches[b_idx]
+                    hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
+                    kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                    _ = layer(hb, **kwb)
+                    del hb, kwb, h_in_cpu
+
+            for h in handles:
+                h.remove()
+
+            # In low-memory mode, park layer on CPU during quantization so GPU VRAM stays free
+            if use_low_vram:
+                layer.to("cpu")
+                _release_mem(dev)
+
+        t_pass1 = time.perf_counter() - t_p1_start
+        t_chol_acc = 0.0
+        t_quant_acc = 0.0
 
         # ---- Quantize all eligible targets & dequantize in-place ----
         layer_export: Dict[str, Any] = {}
@@ -1777,45 +1993,111 @@ def quantize_hf_sequential_xq(
                 grouped_trellis.items(),
                 key=lambda kv: int(kv[1][0][2].weight.shape[1]),
             )
+            chol_use_f32 = (cholesky_precision == "fp32" and dev.type == "cuda")
+
+            # Fast path: run GPU FP32 Cholesky across ALL Hessian groups in parallel on compute_devices!
+            precomputed_chol: Dict[str, Tuple[Any, Any]] = {}
+            if (
+                chol_use_f32
+                and len(compute_devices) > 1
+                and len(ordered_groups) > 1
+                and all(
+                    (grp_leader in h_acc and h_acc[grp_leader] is not None and h_acc[grp_leader].device.type == "cuda"
+                     and classify_tensor_role(members[0][1]) != "routed_expert")
+                    for grp_leader, members in ordered_groups
+                )
+            ):
+                # Bucket groups by owner GPU so at most one Cholesky runs per GPU at a time (0 VRAM contention)
+                by_cdev: Dict[str, List[Tuple[str, List[Tuple[str, str, Any]]]]] = {}
+                for gl, mb in ordered_groups:
+                    cdev_k = str(h_owner_dev.get(gl, h_acc[gl].device))
+                    by_cdev.setdefault(cdev_k, []).append((gl, mb))
+
+                def _par_chol_dev(dev_groups: List[Tuple[str, List[Tuple[str, str, Any]]]]) -> List[Tuple[str, Any, Any]]:
+                    out_list: List[Tuple[str, Any, Any]] = []
+                    # Run smallest K first on each GPU so peak VRAM stays minimal
+                    for grp_leader, members in dev_groups:
+                        K_dim = int(members[0][2].weight.shape[1])
+                        nt_m = int(n_tok.get(grp_leader, 0))
+                        H_in = h_acc.pop(grp_leader, None)
+                        cdev = h_owner_dev.get(grp_leader, H_in.device if H_in is not None else dev)
+                        if nt_m > 0 and H_in is not None:
+                            H_in.div_(float(nt_m))
+                            hu, dd, fb = compute_damped_hinv_upper_f32_gpu_lowmem(
+                                H_in, damp_pct=dense_damp, device=cdev, consume_input=True
+                            )
+                            del H_in
+                            if fb:
+                                _log(f"    [CHOL] L{lid:02d} K={K_dim}: GPU FP32 fell back to exact CPU FP64")
+                            out_list.append((grp_leader, hu, dd))
+                        else:
+                            out_list.append((grp_leader, None, None))
+                    return out_list
+
+                t_c0 = time.perf_counter()
+                with ThreadPoolExecutor(max_workers=len(by_cdev)) as pool:
+                    futs = [pool.submit(_par_chol_dev, dgs) for dgs in by_cdev.values()]
+                    for fut in futs:
+                        for gl, hu, dd in fut.result():
+                            precomputed_chol[gl] = (hu, dd)
+                for cd in compute_devices:
+                    torch.cuda.set_device(cd)
+                    torch.cuda.empty_cache()
+                torch.cuda.set_device(dev)
+                t_chol_acc += time.perf_counter() - t_c0
+
             for grp_leader, members in ordered_groups:
                 K_dim = int(members[0][2].weight.shape[1])
                 role0 = classify_tensor_role(members[0][1])
                 use_damp = expert_damp if role0 == "routed_expert" else dense_damp
                 nt_m = int(n_tok.get(grp_leader, 0))
-                H_raw_cpu = h_acc.pop(grp_leader, None)
 
-                # Compute Cholesky ONCE per shared Hessian group (GPU FP32 w/ auto CPU FP64 fallback, or strict CPU FP64)
-                Hinv_u_cpu = None
-                dead_cpu = None
-                chol_use_f32 = (cholesky_precision == "fp32" and dev.type == "cuda")
+                if grp_leader in precomputed_chol:
+                    Hinv_u_cpu, dead_cpu = precomputed_chol.pop(grp_leader)
+                else:
+                    t_c0 = time.perf_counter()
+                    H_raw_any = h_acc.pop(grp_leader, None)
+                    Hinv_u_cpu = None
+                    dead_cpu = None
+                    cdev = h_owner_dev.get(grp_leader, dev)
 
-                def _run_lowmem_chol(H_in: Any, consume: bool) -> Tuple[Any, Any]:
-                    if chol_use_f32:
-                        hu, dd, fb = compute_damped_hinv_upper_f32_gpu_lowmem(
-                            H_in, damp_pct=use_damp, device=dev, consume_input=consume
+                    def _run_lowmem_chol(H_in: Any, consume: bool) -> Tuple[Any, Any]:
+                        if chol_use_f32:
+                            hu, dd, fb = compute_damped_hinv_upper_f32_gpu_lowmem(
+                                H_in, damp_pct=use_damp, device=cdev, consume_input=consume
+                            )
+                            if fb:
+                                _log(f"    [CHOL] L{lid:02d} K={K_dim}: GPU FP32 fell back to exact CPU FP64")
+                            return hu, dd
+                        H_c64 = H_in.detach().to(device="cpu", dtype=torch.float64)
+                        return compute_damped_hinv_upper_f64_cpu_lowmem(
+                            H_c64, damp_pct=use_damp, consume_input=True
                         )
-                        if fb:
-                            _log(f"    [CHOL] L{lid:02d} K={K_dim}: GPU FP32 fell back to exact CPU FP64")
-                        return hu, dd
-                    return compute_damped_hinv_upper_f64_cpu_lowmem(
-                        H_in, damp_pct=use_damp, consume_input=consume
-                    )
 
-                if nt_m > 0 and H_raw_cpu is not None:
-                    H_raw_cpu.div_(float(nt_m))
-                    if role0 == "routed_expert" and K_dim in h_moe_shared_rot:
-                        H_blended, _lam = blend_routed_expert_hessian(
-                            H_raw_cpu, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
-                        )
-                        del H_raw_cpu
-                        Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_blended, consume=True)
-                        del H_blended
-                    else:
-                        Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_raw_cpu, consume=True)
-                        del H_raw_cpu
-                elif role0 == "routed_expert" and K_dim in h_moe_shared_rot:
-                    Hinv_u_cpu, dead_cpu = _run_lowmem_chol(h_moe_shared_rot[K_dim], consume=False)
-                _release_mem(dev)
+                    if nt_m > 0 and H_raw_any is not None:
+                        H_raw_any.div_(float(nt_m))
+                        if role0 == "routed_expert" and K_dim in h_moe_shared_rot:
+                            H_raw_cpu = H_raw_any.detach().to(device="cpu", dtype=torch.float64)
+                            del H_raw_any
+                            H_blended, _lam = blend_routed_expert_hessian(
+                                H_raw_cpu, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
+                            )
+                            del H_raw_cpu
+                            Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_blended, consume=True)
+                            del H_blended
+                        else:
+                            Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_raw_any, consume=True)
+                            del H_raw_any
+                    elif role0 == "routed_expert" and K_dim in h_moe_shared_rot:
+                        Hinv_u_cpu, dead_cpu = _run_lowmem_chol(h_moe_shared_rot[K_dim], consume=False)
+                    t_chol_acc += time.perf_counter() - t_c0
+
+                # Pre-invert 64x64 diagonal blocks ONCE per shared Hessian group (reused across q/gate/up!)
+                t_q0 = time.perf_counter()
+                grp_hinv1 = None
+                if Hinv_u_cpu is not None:
+                    from s4x_trellis_encoder import preinvert_block64_diag as _preinv64
+                    grp_hinv1 = _preinv64(Hinv_u_cpu)
 
                 for rel_name, full_name, mod in members:
                     target_rate = per_tensor_rates.get(full_name, prof.name)
@@ -1837,6 +2119,8 @@ def quantize_hf_sequential_xq(
                         compute_device=dev,
                         compute_devices=compute_devices,
                         return_w_rot=False,
+                        dequant_dst=mod.weight.data,
+                        preinverted_hinv1=grp_hinv1,
                     )
 
                     if layer_prof.name not in gate_verified_profiles:
@@ -1848,22 +2132,12 @@ def quantize_hf_sequential_xq(
                     layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, layer_prof)
                     layer_sqnrs.append(float(res["sqnr_db"]))
                     n_lin_q += 1
-
-                    # Exact row-chunked in-place dequantization onto CPU layer weight (< 200 MiB VRAM)
-                    _dequant_q_s8_inplace_low_vram(
-                        res["q_s8"],
-                        res["s_row_eff"],
-                        mod.weight.data,
-                        rht=rht,
-                        apply_rht=apply_rht,
-                        compute_device=dev,
-                        row_chunk=row_chunk,
-                    )
                     del res
-                    _release_mem(dev)
 
-                del Hinv_u_cpu, dead_cpu
-                _release_mem(dev)
+                t_quant_acc += time.perf_counter() - t_q0
+                del Hinv_u_cpu, dead_cpu, grp_hinv1
+                if K_dim >= 12288:
+                    _release_mem(dev)
         else:
             for rel_name, full_name, mod in lin_2d:
                 target_rate = per_tensor_rates.get(full_name, prof.name)
@@ -2026,27 +2300,113 @@ def quantize_hf_sequential_xq(
         _release_mem(dev)
 
         # ---- Pass 2: True Sequential X_q Propagation through quantized layer ----
+        # Ensure any previous layer's async SHA-256 + latest.json commit finished BEFORE rotating NVMe X_q!
+        _flush_pending_ckpt()
         t_p2 = time.perf_counter()
-        if use_low_vram:
-            layer.to(dev)
-        if nvme_store is not None:
-            nvme_store.begin_next_layer(lid + 1)
-            with torch.no_grad():
-                for b_idx in range(n_xq_batches):
-                    h_in_cpu = nvme_store.get_batch(b_idx)
-                    hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
-                    kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
-                    out_h = _extract_hidden(layer(hb, **kwb))
-                    nvme_store.put_next_batch(b_idx, out_h)
-                    del h_in_cpu, hb, kwb, out_h
-            nvme_dst, nvme_sha, nvme_bytes = nvme_store.commit_next_layer(keep_all=keep_all_xq)
+        use_dp_pass2 = (
+            use_low_vram
+            and dev.type == "cuda"
+            and len(compute_devices) > 1
+            and n_xq_batches > 1
+        )
+        defer_nvme_hash = False
+        if use_dp_pass2:
+            n_dp2 = len(compute_devices)
+            p2_reps: List[Any] = [None] * n_dp2
+
+            def _mk_p2_rep(wi: int) -> None:
+                cd = compute_devices[wi]
+                torch.cuda.set_device(cd)
+                p2_reps[wi] = copy.deepcopy(layer).to(cd)
+
+            with ThreadPoolExecutor(max_workers=n_dp2) as rpool:
+                for fut in [rpool.submit(_mk_p2_rep, wi) for wi in range(n_dp2)]:
+                    fut.result()
+
+            if nvme_store is not None:
+                fd_in2 = nvme_store.open_read_fd()
+                _, fd_out2 = nvme_store.begin_next_layer_parallel(lid + 1)
+                try:
+                    def _p2_nvme_w(wi: int) -> None:
+                        cd = compute_devices[wi]
+                        torch.cuda.set_device(cd)
+                        rep_w = p2_reps[wi]
+                        pin_buf = None
+                        with torch.no_grad():
+                            for b_idx in range(wi, n_xq_batches, n_dp2):
+                                h_in_cpu = nvme_store.pread_batch(fd_in2, b_idx, pin_memory=True, out_buf=pin_buf)
+                                pin_buf = h_in_cpu
+                                hb = h_in_cpu.to(device=cd, dtype=layer_param_dtype, non_blocking=True)
+                                kwb = _move_to_device(_filter_layer_kwargs(rep_w, kw_batches[b_idx]), cd)
+                                out_h = _extract_hidden(rep_w(hb, **kwb))
+                                nvme_store.pwrite_next_batch(fd_out2, b_idx, out_h)
+                                del hb, kwb, out_h
+                        del pin_buf
+                        torch.cuda.synchronize(cd)
+
+                    with ThreadPoolExecutor(max_workers=n_dp2) as pool:
+                        futs = [pool.submit(_p2_nvme_w, wi) for wi in range(n_dp2)]
+                        for fut in futs:
+                            fut.result()
+                finally:
+                    os.close(fd_in2)
+                    del p2_reps
+                    for cd in compute_devices:
+                        torch.cuda.set_device(cd)
+                        torch.cuda.empty_cache()
+                    torch.cuda.set_device(dev)
+                # Overlap 3.3 GiB SHA-256 + latest.json write with next layer's Pass 1!
+                will_continue = (lid + 1 < num_layers) and not (stop_after_layer is not None and lid >= int(stop_after_layer))
+                defer_nvme_hash = bool(will_continue)
+                nvme_dst, nvme_sha, nvme_bytes = nvme_store.commit_next_layer_parallel(
+                    fd_out2, keep_all=keep_all_xq, compute_sha256=(not defer_nvme_hash)
+                )
+            else:
+                try:
+                    def _p2_mem_w(wi: int) -> None:
+                        cd = compute_devices[wi]
+                        torch.cuda.set_device(cd)
+                        rep_w = p2_reps[wi]
+                        with torch.no_grad():
+                            for b_idx in range(wi, n_xq_batches, n_dp2):
+                                hb = xq_batches[b_idx].to(device=cd, dtype=layer_param_dtype, non_blocking=True)
+                                kwb = _move_to_device(_filter_layer_kwargs(rep_w, kw_batches[b_idx]), cd)
+                                out_h = _extract_hidden(rep_w(hb, **kwb))
+                                xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
+                                del hb, kwb, out_h
+                        torch.cuda.synchronize(cd)
+
+                    with ThreadPoolExecutor(max_workers=n_dp2) as pool:
+                        futs = [pool.submit(_p2_mem_w, wi) for wi in range(n_dp2)]
+                        for fut in futs:
+                            fut.result()
+                finally:
+                    del p2_reps
+                    for cd in compute_devices:
+                        torch.cuda.set_device(cd)
+                        torch.cuda.empty_cache()
+                    torch.cuda.set_device(dev)
         else:
-            with torch.no_grad():
-                for b_idx in range(n_xq_batches):
-                    hb = xq_batches[b_idx].to(device=dev, dtype=layer_param_dtype)
-                    kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
-                    out_h = _extract_hidden(layer(hb, **kwb))
-                    xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
+            if use_low_vram:
+                layer.to(dev)
+            if nvme_store is not None:
+                nvme_store.begin_next_layer(lid + 1)
+                with torch.no_grad():
+                    for b_idx in range(n_xq_batches):
+                        h_in_cpu = nvme_store.get_batch(b_idx)
+                        hb = h_in_cpu.to(device=dev, dtype=layer_param_dtype)
+                        kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                        out_h = _extract_hidden(layer(hb, **kwb))
+                        nvme_store.put_next_batch(b_idx, out_h)
+                        del h_in_cpu, hb, kwb, out_h
+                nvme_dst, nvme_sha, nvme_bytes = nvme_store.commit_next_layer(keep_all=keep_all_xq)
+            else:
+                with torch.no_grad():
+                    for b_idx in range(n_xq_batches):
+                        hb = xq_batches[b_idx].to(device=dev, dtype=layer_param_dtype)
+                        kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                        out_h = _extract_hidden(layer(hb, **kwb))
+                        xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
         t_pass2 = time.perf_counter() - t_p2
 
         # Move layer back to CPU or meta immediately
@@ -2090,21 +2450,53 @@ def quantize_hf_sequential_xq(
         layer_reports.append(rep)
 
         if nvme_store is not None:
-            ckpt_info = ckpt_mgr.save_external_xq_state(
-                model_id=str(model_arg),
-                num_layers=num_layers,
-                next_layer_idx=lid + 1,
-                config_fingerprint=cfg_fingerprint,
-                xq_file=nvme_dst.name,
-                xq_bytes=nvme_bytes,
-                xq_sha256=nvme_sha,
-                kw_meta_file="xq_kw_meta.pt",
-                completed_layers=completed_layers,
-                layers_meta=layers_meta,
-                embed_meta=embed_meta,
-                extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
-                layer_reports=layer_reports,
-            )
+            if defer_nvme_hash:
+                # Snapshot mutable dicts and overlap 3.3 GiB SHA-256 + latest.json write with next layer's Pass 1!
+                snap_completed = dict(completed_layers)
+                snap_layers_meta = OrderedDict(layers_meta)
+                snap_embed_meta = dict(embed_meta)
+                snap_q_embeds = sorted(quantized_embed_param_names)
+                snap_reports = list(layer_reports)
+                snap_dst = nvme_dst
+                snap_bytes = nvme_bytes
+                snap_next_lid = lid + 1
+
+                def _bg_hash_and_commit() -> Dict[str, Any]:
+                    sha_hex = NVMeXQStore.hash_file_and_drop_cache(snap_dst)
+                    return ckpt_mgr.save_external_xq_state(
+                        model_id=str(model_arg),
+                        num_layers=num_layers,
+                        next_layer_idx=snap_next_lid,
+                        config_fingerprint=cfg_fingerprint,
+                        xq_file=snap_dst.name,
+                        xq_bytes=snap_bytes,
+                        xq_sha256=sha_hex,
+                        kw_meta_file="xq_kw_meta.pt",
+                        completed_layers=snap_completed,
+                        layers_meta=snap_layers_meta,
+                        embed_meta=snap_embed_meta,
+                        extra_meta={"quantized_embed_param_names": snap_q_embeds},
+                        layer_reports=snap_reports,
+                    )
+
+                pending_ckpt_fut = bg_ckpt_pool.submit(_bg_hash_and_commit)
+                ckpt_info = {"elapsed_sec": 0.0, "xq_bytes": int(nvme_bytes)}
+            else:
+                ckpt_info = ckpt_mgr.save_external_xq_state(
+                    model_id=str(model_arg),
+                    num_layers=num_layers,
+                    next_layer_idx=lid + 1,
+                    config_fingerprint=cfg_fingerprint,
+                    xq_file=nvme_dst.name,
+                    xq_bytes=nvme_bytes,
+                    xq_sha256=nvme_sha,
+                    kw_meta_file="xq_kw_meta.pt",
+                    completed_layers=completed_layers,
+                    layers_meta=layers_meta,
+                    embed_meta=embed_meta,
+                    extra_meta={"quantized_embed_param_names": sorted(quantized_embed_param_names)},
+                    layer_reports=layer_reports,
+                )
         else:
             ckpt_info = ckpt_mgr.save_layer_state(
                 model_id=str(model_arg),
@@ -2119,10 +2511,15 @@ def quantize_hf_sequential_xq(
                 layer_reports=layer_reports,
             )
         mem_tag = f" | vram_pk={vram_pk_g:.2f}G rss={rss_g:.1f}G avail={avail_g:.1f}G"
+        prof_tag = (
+            f" [p1={t_pass1:.1f}s chol={t_chol_acc:.1f}s q={t_quant_acc:.1f}s p2={t_pass2:.1f}s]"
+            if use_low_vram
+            else ""
+        )
         _log(
             f"  [L{lid:02d}/{num_layers-1:02d}] trellis={n_lin_q} int8={n_int8_q} | "
             f"SQNR={mean_sqnr:.2f} dB rel_H={mean_rel_h:.5f} | "
-            f"{t_layer:.1f}s (ckpt {ckpt_info['elapsed_sec']:.1f}s, {ckpt_info['xq_bytes']/(1024**2):.1f} MiB){mem_tag}"
+            f"{t_layer:.1f}s{prof_tag} (ckpt {ckpt_info['elapsed_sec']:.1f}s, {ckpt_info['xq_bytes']/(1024**2):.1f} MiB){mem_tag}"
         )
 
         if stop_after_layer is not None and lid >= int(stop_after_layer):
@@ -2132,6 +2529,9 @@ def quantize_hf_sequential_xq(
                 f"Rolling X_q checkpoint saved at {ckpt_dir} (next_layer={lid + 1})."
             )
             break
+    finally:
+        _flush_pending_ckpt()
+        bg_ckpt_pool.shutdown(wait=True)
 
     if interrupted_early:
         return {

@@ -1322,6 +1322,15 @@ def test_14_low_memory_streaming_and_nvme_xq_0bit_parity() -> None:
                 if k.endswith(".q_data"):
                     assert tg_std[k].data == tg_lm[k].data, f"GPU low-memory q_data mismatch on {k}!"
             n_gpus = torch.cuda.device_count()
+            # Verify fixed GPU FP32 Cholesky executes on GPU without falling back to CPU FP64
+            from sequential_ptq import compute_damped_hinv_upper_f32_gpu_lowmem
+            hu_f32, dd_f32, fb_f32 = compute_damped_hinv_upper_f32_gpu_lowmem(
+                h_raw.clone(), damp_pct=0.05, device="cuda:0", consume_input=True
+            )
+            assert fb_f32 is False, "GPU FP32 Cholesky unexpectedly fell back to CPU FP64!"
+            assert torch.equal(dd_f32, dead_std)
+            assert torch.allclose(hu_f32, hinv_std, rtol=1e-3, atol=1e-3)
+
             if n_gpus >= 2:
                 # Also verify 1-GPU (cuda:0) vs Multi-GPU (cuda -> all visible GPUs) 0-bit parity!
                 torch.manual_seed(777)
@@ -1336,9 +1345,19 @@ def test_14_low_memory_streaming_and_nvme_xq_0bit_parity() -> None:
                 for k in sorted(tg_std.keys()):
                     if k.endswith(".q_data"):
                         assert tg_1[k].data == tg_lm[k].data, f"Multi-GPU ({n_gpus} GPUs) q_data mismatch on {k}!"
-                print(f"  PASS Multi-GPU ({n_gpus} GPUs) --low-memory vs 1-GPU vs standard: 0-bit identical q_data across all layers!")
+                # Also exercise Multi-GPU Data-Parallel Pass 1 + Parallel GPU FP32 Cholesky + Parallel Pass 2
+                torch.manual_seed(777)
+                m_dp = _DummyModel()
+                out_dp = Path(tmp) / "g_lm_dp_fp32"
+                res_dp = quantize_hf_sequential_xq(
+                    "dummy-lm-gpu", str(out_dp), model_obj=m_dp, calib_ids=calib_ids,
+                    profile="rpq_2p5", device="cuda", cholesky_precision="fp32", n_starts=1, xq_dtype="fp32",
+                    int8_modules=["k_proj", "v_proj"], low_memory=True, row_chunk=128, quiet=True,
+                )
+                assert res_dp["status"] == "completed" and cli_main(["verify", str(out_dp)]) == 0
+                print(f"  PASS Multi-GPU ({n_gpus} GPUs) --low-memory vs 1-GPU vs standard: 0-bit identical q_data + DP FP32 OK!")
             else:
-                print("  PASS CUDA GPU standard vs --low-memory: 0-bit identical q_data across all layers!")
+                print("  PASS CUDA GPU standard vs --low-memory: 0-bit identical q_data + GPU FP32 Cholesky OK!")
         print("  PASS --low-memory (CPU FP64 Cholesky + Row/Col LDLQ + Shared H + NVMe X_q pause/resume): 0-bit identical!")
 
 

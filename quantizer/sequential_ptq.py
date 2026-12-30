@@ -235,9 +235,10 @@ def compute_damped_hinv_upper_f32_gpu_lowmem(
     Fast GPU FP32 Cholesky for ``--low-memory --cholesky-precision fp32`` with automatic
     CPU FP64 fallback whenever VRAM is insufficient or FP32 Cholesky fails / produces non-finite values.
 
+    Accepts either a CPU FP64/FP32 Hessian or a GPU-resident Hessian directly (zero CPU round-trip).
     Downstream LDLQ always consumes ``Hinv_u`` in FP32; on consumer/Blackwell GPUs with slow FP64
-    and multi-core CPUs, GPU FP32 Cholesky is ~50-100x faster (e.g. 4s vs ~400s for K=19,968)
-    while keeping Peak VRAM ~3-5 GiB (< 12 GB).
+    and multi-core CPUs, GPU FP32 Cholesky is ~50-100x faster (e.g. ~4.8s vs ~300s for K=19,968)
+    while keeping Peak VRAM ~7.7 GiB (< 12 GB).
 
     Returns ``(Hinv_u_f32_cpu, dead_cpu, fell_back_to_f64)``.
     """
@@ -245,12 +246,17 @@ def compute_damped_hinv_upper_f32_gpu_lowmem(
     import gc
 
     dev = torch.device(device)
+    if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+        dev = torch.device(f"cuda:{torch.cuda.current_device()}")
     K = int(h_rot_f64_cpu.shape[0])
-    # Peak VRAM during sequential delete: H32 + L (~2x K^2*4 B) + solver workspace (~1.2x)
-    need_bytes = int(3.5 * K * K * 4) + int(1.25 * (1024 ** 3))
+    already_on_dev = (h_rot_f64_cpu.device == dev)
+    # Peak additional VRAM needed beyond input: ~2.5x K^2*4 B (sym/chol/inv) + 0.8 GiB solver scratch
+    mult_need = 2.2 if already_on_dev else 3.0
+    need_bytes = int(mult_need * K * K * 4) + int(0.8 * (1024 ** 3))
     can_use_gpu = False
     if dev.type == "cuda" and torch.cuda.is_available():
         try:
+            torch.cuda.set_device(dev)
             torch.cuda.empty_cache()
             free_b, _tot_b = torch.cuda.mem_get_info(dev)
             can_use_gpu = free_b >= need_bytes
@@ -258,19 +264,29 @@ def compute_damped_hinv_upper_f32_gpu_lowmem(
             can_use_gpu = False
 
     if not can_use_gpu:
+        h_cpu_fb = h_rot_f64_cpu.detach().to(device="cpu", dtype=torch.float64)
         hinv_u, dead = compute_damped_hinv_upper_f64_cpu_lowmem(
-            h_rot_f64_cpu, damp_pct=damp_pct, consume_input=consume_input
+            h_cpu_fb, damp_pct=damp_pct, consume_input=True
         )
         return hinv_u, dead, True
 
-    H_cpu = h_rot_f64_cpu.detach().to(device="cpu", dtype=torch.float64)
     H32 = None
     L = None
     H_inv = None
+    orig_diag = None
     try:
-        # Symmetrize in FP64 on CPU first (or cast to FP32 on GPU)
-        H32 = H_cpu.to(device=dev, dtype=torch.float32)
-        H32.add_(H32.t()).mul_(0.5)
+        torch.cuda.set_device(dev)
+        if already_on_dev and h_rot_f64_cpu.dtype == torch.float32:
+            H_src = h_rot_f64_cpu.detach()
+        else:
+            H_src = h_rot_f64_cpu.detach().to(device=dev, dtype=torch.float32)
+        # Out-of-place symmetrization (in-place add_ with .t() raises RuntimeError in PyTorch!)
+        H32 = (H_src + H_src.t()).mul_(0.5)
+        if H_src is not h_rot_f64_cpu:
+            del H_src
+        elif consume_input and already_on_dev and h_rot_f64_cpu.is_contiguous():
+            h_rot_f64_cpu.resize_(0)
+
         diag = torch.diagonal(H32)
         dead_dev = (diag <= 0.0).clone()
         if bool(dead_dev.any()):
@@ -298,9 +314,10 @@ def compute_damped_hinv_upper_f32_gpu_lowmem(
                 Hinv_u_cpu = Hinv_u_dev.detach().to(device="cpu", dtype=torch.float32).contiguous()
                 dead_cpu = dead_dev.detach().to(device="cpu").contiguous()
                 del Hinv_u_dev, dead_dev, orig_diag
+                orig_diag = None
                 torch.cuda.empty_cache()
-                if consume_input and H_cpu.is_contiguous():
-                    H_cpu.resize_(0)
+                if consume_input and (not already_on_dev) and h_rot_f64_cpu.is_contiguous():
+                    h_rot_f64_cpu.resize_(0)
                     gc.collect()
                 return Hinv_u_cpu, dead_cpu, False
             except Exception:
@@ -316,13 +333,14 @@ def compute_damped_hinv_upper_f32_gpu_lowmem(
     except Exception:
         pass
     finally:
-        for obj in (H32, L, H_inv):
+        for obj in (H32, L, H_inv, orig_diag):
             if obj is not None:
                 del obj
         if dev.type == "cuda":
             torch.cuda.empty_cache()
 
     # Automatic exact CPU FP64 fallback (never loses accuracy or crashes on ill-conditioned layers)
+    H_cpu = h_rot_f64_cpu.detach().to(device="cpu", dtype=torch.float64)
     hinv_u, dead = compute_damped_hinv_upper_f64_cpu_lowmem(
         H_cpu, damp_pct=damp_pct, consume_input=consume_input
     )

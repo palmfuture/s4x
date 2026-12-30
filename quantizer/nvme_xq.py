@@ -223,6 +223,115 @@ class NVMeXQStore:
             advise_file_dontneed(f.fileno(), off, nb)
         return out
 
+    def open_read_fd(self) -> int:
+        """Open a shared read-only OS file descriptor for lock-free concurrent ``pread_batch``."""
+        return os.open(str(self.active_path), os.O_RDONLY)
+
+    def pread_batch(self, fd: int, idx: int, *, pin_memory: bool = False, out_buf: Any = None) -> Any:
+        """Lock-free thread-safe ``os.pread`` of batch ``idx`` into a reusable (or fresh) CPU tensor."""
+        shp = self.batch_shapes[idx]
+        off = self._offsets[idx]
+        nb = self._nbytes[idx]
+        if out_buf is not None and tuple(out_buf.shape) == shp and out_buf.dtype == self.dtype:
+            out = out_buf
+        else:
+            out = torch.empty(shp, device="cpu", dtype=self.dtype, pin_memory=pin_memory)
+        dst_u8 = out.reshape(-1).view(torch.uint8).numpy()
+        mv = memoryview(dst_u8)
+        got = 0
+        while got < nb:
+            chunk = os.pread(fd, nb - got, off + got)
+            if not chunk:
+                raise EOFError(f"Short pread on NVMe X_q batch {idx} at {self.active_path}")
+            clen = len(chunk)
+            mv[got : got + clen] = chunk
+            got += clen
+        advise_file_dontneed(fd, off, nb)
+        return out
+
+    def begin_next_layer_parallel(self, next_layer_idx: int) -> Tuple[Path, int]:
+        """Pre-allocate staging file and return ``(dst_path, rw_fd)`` for concurrent ``pwrite_next_batch``."""
+        dst = self.store_dir / f"xq_L{int(next_layer_idx):04d}.bin"
+        tmp = dst.with_name(dst.name + ".tmp")
+        self._staging_dst = dst
+        self._staging_path = tmp
+        self._staging_shapes = list(self.batch_shapes)
+        self._staging_dtype = self.dtype
+        self._staging_fh = None
+        fd = os.open(str(tmp), os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+        os.ftruncate(fd, int(self.total_bytes))
+        return dst, fd
+
+    def pwrite_next_batch(self, fd: int, idx: int, tensor: Any) -> None:
+        """Lock-free thread-safe ``os.pwrite`` of Pass-2 batch ``idx`` at its exact file offset."""
+        tc = tensor.detach().to(device="cpu", dtype=self.dtype).contiguous()
+        off = self._offsets[idx]
+        expected_nb = self._nbytes[idx]
+        raw = memoryview(tc.reshape(-1).view(torch.uint8).numpy())
+        if len(raw) != expected_nb:
+            raise ValueError(
+                f"Parallel Pass-2 batch {idx} byte length mismatch: got {len(raw)}, expected {expected_nb}"
+            )
+        written = 0
+        while written < expected_nb:
+            n = os.pwrite(fd, raw[written:], off + written)
+            if n <= 0:
+                raise OSError(f"Short pwrite on NVMe X_q batch {idx}")
+            written += n
+
+    def commit_next_layer_parallel(
+        self,
+        fd: int,
+        keep_all: bool = False,
+        compute_sha256: bool = True,
+    ) -> Tuple[Path, str, int]:
+        """Close parallel Pass-2 fd, atomically promote to active, optionally hash from hot cache, and prune old files."""
+        assert self._staging_path is not None
+        os.close(fd)
+        dst: Path = self._staging_dst
+        os.replace(str(self._staging_path), str(dst))
+        self._staging_path = None
+
+        old_active = self.active_path
+        self.active_path = dst
+        self.batch_shapes = list(self._staging_shapes)
+        self._recompute_offsets()
+
+        digest = ""
+        if compute_sha256:
+            # Hash while file is still warm in OS buffer cache, then immediately advise DONTNEED
+            h = hashlib.sha256()
+            with open(dst, "rb") as f:
+                while True:
+                    buf = f.read(16 * 1024 * 1024)
+                    if not buf:
+                        break
+                    h.update(buf)
+                advise_file_dontneed(f.fileno(), 0, 0)
+            digest = h.hexdigest()
+
+        if not keep_all:
+            for p in self.store_dir.glob("xq_L*.bin*"):
+                if p.name != dst.name:
+                    p.unlink(missing_ok=True)
+            if old_active != dst and old_active.exists() and old_active.parent == self.store_dir:
+                old_active.unlink(missing_ok=True)
+
+        return dst, digest, int(self.total_bytes)
+
+    @staticmethod
+    def hash_file_and_drop_cache(path: Path) -> str:
+        """Compute SHA-256 of an immutable X_q binary file and advise Linux to drop its page cache."""
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while True:
+                buf = f.read(16 * 1024 * 1024)
+                if not buf:
+                    break
+                h.update(buf)
+            advise_file_dontneed(f.fileno(), 0, 0)
+        return h.hexdigest()
+
     def begin_next_layer(self, next_layer_idx: int) -> Path:
         """Open staging binary file for Pass 2 output batches entering ``next_layer_idx``."""
         dst = self.store_dir / f"xq_L{int(next_layer_idx):04d}.bin"

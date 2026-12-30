@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s4x-rpq"
+version = "1.1.0"
+description = "S4X-RPQ v1.1 clean-room sub-4-bit trellis quantizer, Sequential X_q + Routed-H PTQ, and 256 B-aligned exporter CLI"
+readme = "quantizer/README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [
+    { name = "S4X-RPQ Authors" },
+]
+keywords = ["quantization", "llm", "moe", "trellis", "s4x", "sub-4-bit", "ptq"]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+torch = [
+    "torch>=2.1",
+    "safetensors>=0.4",
+    "transformers>=4.40",
+    "huggingface_hub>=0.23",
+    "datasets>=2.18",
+    "numpy>=1.24",
+]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+s4x-quant = "quantizer.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/palmfuture/s4x"
+Repository = "https://github.com/palmfuture/s4x"
+
+[tool.setuptools]
+packages = ["quantizer", "reference"]
+
+[tool.setuptools.package-data]
+quantizer = ["recipes/*.json", "*.json"]
+reference = ["*.c", "*.h"]

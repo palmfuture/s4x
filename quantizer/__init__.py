@@ -1,6 +1,6 @@
 # Copyright 2026 S4X-RPQ Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone clean-room S4X-RPQ v1.1 quantizer and 256 B-aligned exporter."""
+"""Standalone clean-room S4X-RPQ v1.1 quantizer, Sequential X_q PTQ engine, and 256 B-aligned exporter."""
 
 from .s4x_trellis_encoder import (
     PROFILES,
@@ -28,7 +28,9 @@ from .s4x_exporter import (
     write_sharded_aligned_safetensors,
 )
 from .auto_alloc import (
+    ALL_ALLOCATION_RATES,
     DEFAULT_GAUSS_SQNR_DB,
+    INT8_PER_ROW_RATE,
     NORMATIVE_RATES,
     TensorAllocationItem,
     build_aplus_allocation,
@@ -41,6 +43,7 @@ from .auto_alloc import (
     save_allocation_plan,
     solve_knapsack_allocation,
     tensor_quant_bytes,
+    validate_allocation_rate,
 )
 from .routed_hessian import (
     blend_routed_expert_hessian,
@@ -53,8 +56,26 @@ from .sequential_ptq import (
     accumulate_rotated_hessian,
     apply_qep_correction,
     compute_damped_hinv_upper_f64,
+    compute_damped_hinv_upper_f64_cpu_lowmem,
     dequantize_rotated_weight,
     quantize_linear_sequential_xq,
+)
+from .nvme_xq import (
+    DiskStreamingHFModel,
+    NVMeXQStore,
+    get_process_mem_gib,
+    release_host_and_cuda_mem,
+)
+from .xq_checkpoint import (
+    DEFAULT_CKPT_SUBDIR,
+    XQCheckpointManager,
+    compute_config_fingerprint,
+    sha256_file,
+)
+from .hf_sequential import (
+    build_calibration_tokens,
+    find_transformer_layers,
+    quantize_hf_sequential_xq,
 )
 
 __all__ = [
@@ -79,7 +100,9 @@ __all__ = [
     "write_aligned_safetensors",
     "write_manifest",
     "write_sharded_aligned_safetensors",
+    "ALL_ALLOCATION_RATES",
     "DEFAULT_GAUSS_SQNR_DB",
+    "INT8_PER_ROW_RATE",
     "NORMATIVE_RATES",
     "TensorAllocationItem",
     "build_aplus_allocation",
@@ -92,6 +115,7 @@ __all__ = [
     "save_allocation_plan",
     "solve_knapsack_allocation",
     "tensor_quant_bytes",
+    "validate_allocation_rate",
     "blend_routed_expert_hessian",
     "build_damped_hinv_upper",
     "quantize_routed_experts_ldlq",
@@ -102,4 +126,11 @@ __all__ = [
     "compute_damped_hinv_upper_f64",
     "dequantize_rotated_weight",
     "quantize_linear_sequential_xq",
+    "DEFAULT_CKPT_SUBDIR",
+    "XQCheckpointManager",
+    "compute_config_fingerprint",
+    "sha256_file",
+    "build_calibration_tokens",
+    "find_transformer_layers",
+    "quantize_hf_sequential_xq",
 ]

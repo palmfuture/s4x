@@ -179,6 +179,27 @@ def _inspect_tensor(t: Any) -> Tuple[str, List[int], int]:
     raise TypeError(f"Unsupported tensor object type: {type(t).__name__}")
 
 
+def _write_tensor_bytes(f: Any, t: Any, chunk_bytes: int = 16 * 1024 * 1024) -> None:
+    """Stream tensor payload directly to file handle in chunks without full-tensor RAM copies."""
+    if isinstance(t, RawTensor):
+        f.write(t.data)
+        return
+    if torch is not None and isinstance(t, torch.Tensor):
+        tc = t.detach().cpu().contiguous()
+        if tc.numel() == 0:
+            return
+        u8 = tc.reshape(-1).view(torch.uint8)
+        n = int(u8.numel())
+        if np is not None:
+            mv = memoryview(u8.numpy()).cast("B")
+            for off in range(0, n, chunk_bytes):
+                f.write(mv[off : off + chunk_bytes])
+        else:
+            f.write(bytes(u8.tolist()))
+        return
+    f.write(_tensor_to_bytes(t))
+
+
 def _tensor_to_bytes(t: Any) -> bytes:
     """Serialize tensor payload in little-endian row-major raw bytes."""
     if isinstance(t, RawTensor):
@@ -312,7 +333,7 @@ def write_aligned_safetensors(
         f.write(struct.pack("<Q", len(hdr_bytes)))
         f.write(hdr_bytes)
         for _, t, _, _, _, _ in ordered_items:
-            f.write(_tensor_to_bytes(t))
+            _write_tensor_bytes(f, t)
 
     return verify_aligned_safetensors(out_path, align_bytes=align_bytes)
 
@@ -564,9 +585,21 @@ def build_layer_manifest_entry(
     profile: Union[str, ProfileSpec],
     tp_axis: Optional[str] = None,
 ) -> Dict[str, Any]:
+    axis = tp_axis if tp_axis is not None else infer_tp_axis(layer_name)
+    shape_list = [int(d) for d in shape]
+    if str(profile) == "int8_per_row":
+        entry: Dict[str, Any] = {
+            "shape": shape_list,
+            "profile": "int8_per_row",
+            "dtype": "int8_per_row",
+            "tp_axis": axis,
+        }
+        if len(shape_list) == 3:
+            entry["num_experts"] = shape_list[0]
+        return entry
     prof = get_profile(profile)
-    return {
-        "shape": [int(shape[0]), int(shape[1])],
+    entry = {
+        "shape": shape_list,
         "profile": prof.name,
         "target": "s8",
         "v_dim": prof.v_dim,
@@ -574,8 +607,11 @@ def build_layer_manifest_entry(
         "f_bits": prof.f_bits,
         "n_bins": prof.n_bins,
         "strip_bytes": prof.strip_bytes,
-        "tp_axis": tp_axis if tp_axis is not None else infer_tp_axis(layer_name),
+        "tp_axis": axis,
     }
+    if len(shape_list) == 3:
+        entry["num_experts"] = shape_list[0]
+    return entry
 
 
 def build_manifest(
@@ -584,6 +620,7 @@ def build_manifest(
     source_model: Optional[str] = None,
     act_mode: str = "a8_b128",
     embed_dtype: str = "int8_per_row",
+    dense_dtype: Optional[str] = None,
     alignment_bytes: int = 256,
     extra: Optional[Dict[str, Any]] = None,
 ) -> "OrderedDict[str, Any]":
@@ -622,6 +659,8 @@ def build_manifest(
         }),
         ("layers", layers),
     ])
+    if dense_dtype is not None:
+        manifest["dense_dtype"] = str(dense_dtype)
     if source_model is not None:
         manifest["source_model"] = str(source_model)
     if extra:
@@ -642,6 +681,7 @@ def update_config_json(
     profile: Union[str, ProfileSpec],
     act_mode: str = "a8_b128",
     embed_dtype: str = "int8_per_row",
+    dense_dtype: Optional[str] = None,
     manifest_file: str = "s4x_manifest.json",
 ) -> Dict[str, Any]:
     """Read source config.json, inject S4X-RPQ quantization_config, and write destination config.json."""
@@ -649,7 +689,7 @@ def update_config_json(
     src_p = Path(src_config_path)
     dst_p = Path(dst_config_path)
     cfg = json.loads(src_p.read_text(encoding="utf-8")) if src_p.exists() else {}
-    cfg["quantization_config"] = {
+    qcfg: Dict[str, Any] = {
         "quant_method": "s4x_rpq",
         "format_version": "s4x-rpq-v1.1",
         "profile": prof.name,
@@ -661,6 +701,9 @@ def update_config_json(
         "alignment_bytes": 256,
         "manifest_file": manifest_file,
     }
+    if dense_dtype is not None:
+        qcfg["dense_dtype"] = str(dense_dtype)
+    cfg["quantization_config"] = qcfg
     dst_p.parent.mkdir(parents=True, exist_ok=True)
     dst_p.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return cfg

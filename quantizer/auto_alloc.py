@@ -33,6 +33,17 @@ except ImportError:
     from s4x_trellis_encoder import PROFILES, STRIP_COLS, STRIP_ROWS, get_profile  # type: ignore
 
 NORMATIVE_RATES: Tuple[str, ...] = ("rpq_2p5", "rpq_3p0", "rpq_3p5", "rpq_4p0")
+INT8_PER_ROW_RATE: str = "int8_per_row"
+ALL_ALLOCATION_RATES: Tuple[str, ...] = NORMATIVE_RATES + (INT8_PER_ROW_RATE,)
+
+
+def validate_allocation_rate(rate: str) -> str:
+    """Validate that a rate is either a normative S4X-RPQ v1.1 profile or 'int8_per_row'."""
+    r = str(rate)
+    if r == INT8_PER_ROW_RATE:
+        return r
+    get_profile(r)
+    return r
 
 # Calibrated Gaussian codebook SQNR (dB, n_starts=2) for noise-injection sigma calibration.
 # Empirically measured via s4x_v1p1_fast_encode_strips on N(0, 1) blocks (192x1024, n_starts=2).
@@ -120,14 +131,18 @@ def extract_layer_index(name: str) -> Optional[int]:
 
 
 def tensor_quant_bytes(shape: Sequence[int], profile: str, include_s_row: bool = True) -> int:
-    """Exact S4X-RPQ v1.1 byte footprint (q_data + optional f32 s_row_eff) for 2D [N,K] or 3D [E,N,K]."""
-    prof = get_profile(profile)
+    """Exact S4X-RPQ v1.1 or int8_per_row byte footprint for 2D [N,K] or 3D [E,N,K]."""
     if len(shape) == 2:
         e, n, k = 1, int(shape[0]), int(shape[1])
     elif len(shape) == 3:
         e, n, k = int(shape[0]), int(shape[1]), int(shape[2])
     else:
         raise ValueError(f"Expected 2D [N,K] or 3D [E,N,K] shape, got {tuple(shape)}")
+    if str(profile) == INT8_PER_ROW_RATE:
+        w_bytes = e * n * k
+        s_bytes = (e * n * 4) if include_s_row else 0
+        return w_bytes + s_bytes
+    prof = get_profile(profile)
     if n % STRIP_ROWS != 0 or k % STRIP_COLS != 0:
         raise ValueError(
             f"Shape {tuple(shape)} not aligned to ({STRIP_ROWS}x{STRIP_COLS}) S4X strips"
@@ -156,14 +171,19 @@ class TensorAllocationItem:
         if self.layer_idx is None:
             self.layer_idx = extract_layer_index(self.name)
         if not self.bytes_by_rate:
-            self.bytes_by_rate = {
-                r: tensor_quant_bytes(self.shape, r, include_s_row=True)
-                for r in NORMATIVE_RATES
-            }
+            n_dim, k_dim = int(self.shape[-2]), int(self.shape[-1])
+            bmap: Dict[str, int] = {}
+            if n_dim % STRIP_ROWS == 0 and k_dim % STRIP_COLS == 0:
+                for r in NORMATIVE_RATES:
+                    bmap[r] = tensor_quant_bytes(self.shape, r, include_s_row=True)
+            bmap[INT8_PER_ROW_RATE] = tensor_quant_bytes(
+                self.shape, INT8_PER_ROW_RATE, include_s_row=True
+            )
+            self.bytes_by_rate = bmap
 
     def allowed_rates(self) -> Tuple[str, ...]:
         if self.locked_profile is not None:
-            get_profile(self.locked_profile)
+            validate_allocation_rate(self.locked_profile)
             return (self.locked_profile,)
         return NORMATIVE_RATES
 
@@ -277,18 +297,26 @@ def build_simple_allocation(
 def build_aplus_allocation(
     items: Sequence[TensorAllocationItem],
     target_quant_bytes: int,
-    dense_profile: str = "rpq_4p0",
+    dense_profile: str = INT8_PER_ROW_RATE,
+    protect_boundary_layers: bool = False,
 ) -> Tuple[Dict[str, str], Dict[str, Any]]:
     """
-    S4X Standard (A+) pure-v1.1 adjacent-tier monotonic allocator (0x rht_i8):
-      - Locks dense_trunk + MTP tensors at ``dense_profile`` (default ``rpq_4p0``) whenever feasible.
-      - Selects the highest feasible uniform expert floor tier in
-        ``{rpq_2p5, rpq_3p0, rpq_3p5, rpq_4p0}`` and upgrades experts ONLY to the single
+    S4X Standard (A+) allocator (updated with int8_per_row preservation for critical tensors):
+      - Locks critical ``dense_trunk`` + shared_expert + MTP tensors in MoE models at
+        ``dense_profile`` (default ``int8_per_row``, ~43+ dB SQNR with zero trellis loss;
+        pass ``dense_profile="rpq_4p0"`` for pure-trellis mode) whenever budget permits,
+        falling back cleanly to ``rpq_4p0`` if budget cannot fit ``int8_per_row + experts@2.5``.
+      - For dense-only models, optionally preserves boundary layers (first/last layer) at
+        ``int8_per_row`` when ``protect_boundary_layers=True`` (or respects per-item
+        ``locked_profile="int8_per_row"``).
+      - Selects the highest feasible uniform expert/layer floor tier in
+        ``{rpq_2p5, rpq_3p0, rpq_3p5, rpq_4p0}`` and upgrades ONLY to the single
         adjacent ``+0.5 bpw`` tier (never mixes ``rpq_2p5`` with ``rpq_3p5`` or ``rpq_4p0``).
-      - Upgrades ``down_proj`` / ``w2`` tensors first, ranked by ``Δloss / Δbytes`` when
-        per-tensor sensitivity (``loss_by_rate``) is supplied, falling back to boundary-layer order.
+      - Upgrades ``down_proj`` / ``w2`` / ``o_proj`` tensors first, ranked by
+        ``Δloss / Δbytes`` when per-tensor sensitivity (``loss_by_rate``) is supplied,
+        falling back to boundary-layer order.
     """
-    get_profile(dense_profile)
+    validate_allocation_rate(dense_profile)
     alloc: Dict[str, str] = {}
     dense_items = [it for it in items if it.role != "routed_expert" and it.locked_profile is None]
     expert_items = [it for it in items if it.role == "routed_expert" and it.locked_profile is None]
@@ -349,21 +377,51 @@ def build_aplus_allocation(
 
         return used, floor_rate, (ceil_rate if upgraded_any else None)
 
+    effective_dense_profile = dense_profile
     floor_tier: str = dense_profile
     ceil_tier: Optional[str] = None
     if expert_items:
-        dense_at_target = sum(it.bytes_by_rate[dense_profile] for it in dense_items)
         experts_min = sum(it.bytes_by_rate[NORMATIVE_RATES[0]] for it in expert_items)
+        dense_at_target = sum(it.bytes_by_rate[dense_profile] for it in dense_items)
         if dense_at_target + experts_min <= rem_budget:
             for it in dense_items:
                 alloc[it.name] = dense_profile
             _, floor_tier, ceil_tier = _fill_adjacent_monotonic(expert_items, rem_budget - dense_at_target)
+        elif dense_profile == INT8_PER_ROW_RATE:
+            # Graceful fallback to rpq_4p0 dense trunk if budget is too tight for int8_per_row
+            dense_at_4p0 = sum(it.bytes_by_rate["rpq_4p0"] for it in dense_items)
+            if dense_at_4p0 + experts_min <= rem_budget:
+                effective_dense_profile = "rpq_4p0"
+                for it in dense_items:
+                    alloc[it.name] = "rpq_4p0"
+                _, floor_tier, ceil_tier = _fill_adjacent_monotonic(expert_items, rem_budget - dense_at_4p0)
+            else:
+                effective_dense_profile = "fallback_adjacent"
+                for it in expert_items:
+                    alloc[it.name] = NORMATIVE_RATES[0]
+                _, floor_tier, ceil_tier = _fill_adjacent_monotonic(dense_items, max(0, rem_budget - experts_min))
         else:
+            effective_dense_profile = "fallback_adjacent"
             for it in expert_items:
                 alloc[it.name] = NORMATIVE_RATES[0]
             _, floor_tier, ceil_tier = _fill_adjacent_monotonic(dense_items, max(0, rem_budget - experts_min))
     else:
-        _, floor_tier, ceil_tier = _fill_adjacent_monotonic(dense_items, rem_budget)
+        # Dense-only model: optionally protect boundary layers (first & last) with int8_per_row
+        body_items = dense_items
+        if protect_boundary_layers and dense_items:
+            lids = [it.layer_idx for it in dense_items if it.layer_idx is not None]
+            if len(set(lids)) >= 3:
+                min_l, max_l = min(lids), max(lids)
+                boundary = [it for it in dense_items if it.layer_idx in (min_l, max_l)]
+                interior = [it for it in dense_items if it.layer_idx not in (min_l, max_l)]
+                bnd_i8 = sum(it.bytes_by_rate[INT8_PER_ROW_RATE] for it in boundary)
+                int_min = sum(it.bytes_by_rate[NORMATIVE_RATES[0]] for it in interior)
+                if bnd_i8 + int_min <= rem_budget:
+                    for it in boundary:
+                        alloc[it.name] = INT8_PER_ROW_RATE
+                    rem_budget -= bnd_i8
+                    body_items = interior
+        _, floor_tier, ceil_tier = _fill_adjacent_monotonic(body_items, rem_budget)
 
     total_bytes = sum(it.bytes_by_rate[alloc[it.name]] for it in items)
     rate_counts: Dict[str, int] = {}
@@ -372,7 +430,8 @@ def build_aplus_allocation(
     meta = {
         "strategy": "s4x_standard_aplus",
         "format": "s4x-standard-a-plus-v1p1",
-        "dense_profile": dense_profile,
+        "dense_profile": effective_dense_profile,
+        "requested_dense_profile": dense_profile,
         "adjacent_tiers": [floor_tier] + ([ceil_tier] if ceil_tier else []),
         "target_quant_bytes": int(target_quant_bytes),
         "allocated_quant_bytes": int(total_bytes),
@@ -605,7 +664,7 @@ def load_allocation_plan(path: str | Path) -> Tuple[Dict[str, str], Dict[str, An
         raise ValueError(f"Invalid allocation plan JSON at {path}")
     validated: Dict[str, str] = {}
     for k, v in alloc.items():
-        get_profile(str(v))
+        validate_allocation_rate(str(v))
         validated[str(k)] = str(v)
     meta = data.get("metadata", {}) if isinstance(data, dict) else {}
     return validated, dict(meta)

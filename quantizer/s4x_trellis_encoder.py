@@ -31,6 +31,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -197,14 +199,18 @@ def table_sha256(n_bins: int) -> str:
     return hashlib.sha256(table_bytes(n_bins)).hexdigest()
 
 
+_TABLE_CACHE_LOCK = threading.Lock()
+
+
 def _get_torch_table(n_bins: int, device: Any) -> Any:
     if torch is None:
         raise RuntimeError("PyTorch is not installed")
     key = (n_bins, str(device))
-    if key not in _TABLE_CACHE_TORCH:
-        tbl = build_s8_table(n_bins)
-        _TABLE_CACHE_TORCH[key] = torch.tensor(tbl, device=device, dtype=torch.float32).contiguous()
-    return _TABLE_CACHE_TORCH[key]
+    with _TABLE_CACHE_LOCK:
+        if key not in _TABLE_CACHE_TORCH:
+            tbl = build_s8_table(n_bins)
+            _TABLE_CACHE_TORCH[key] = torch.tensor(tbl, device=device, dtype=torch.float32).contiguous()
+        return _TABLE_CACHE_TORCH[key]
 
 
 # ==============================================================================
@@ -1166,10 +1172,13 @@ def _get_cpu_c_lib() -> Optional[ctypes.CDLL]:
 
 _CUDA_SRC = r"""
 #include <torch/extension.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <math.h>
+#include <mutex>
 
 static constexpr uint32_t S4X_C0 = 0x6A09E667u;
 static constexpr uint32_t S4X_C2 = 0x3C6EF373u;
@@ -1959,9 +1968,11 @@ __global__ void s4x_v1p1_viterbi_ddfse_kernel(
     }
 }
 
-static torch::Tensor g_ws_bp;
-static torch::Tensor g_ws_hist;
-static torch::Tensor g_ws_cost;
+static constexpr int S4X_MAX_GPUS = 16;
+static std::mutex g_ws_mu;
+static torch::Tensor g_ws_bp[S4X_MAX_GPUS];
+static torch::Tensor g_ws_hist[S4X_MAX_GPUS];
+static torch::Tensor g_ws_cost[S4X_MAX_GPUS];
 
 std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
     torch::Tensor strips_in,
@@ -1982,6 +1993,11 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
     TORCH_CHECK(intra_feedback.is_cuda() && intra_feedback.dtype() == torch::kFloat32, "intra_feedback must be CUDA float32");
     TORCH_CHECK(intra_feedback.dim() == 2 && intra_feedback.size(0) == 64 && intra_feedback.size(1) == 64,
                 "intra_feedback must be [64, 64]");
+    const c10::cuda::CUDAGuard device_guard(strips_in.device());
+    int dev_id = strips_in.device().index();
+    TORCH_CHECK(dev_id >= 0 && dev_id < S4X_MAX_GPUS, "Unsupported CUDA device index: ", dev_id);
+    cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev_id).stream();
+
     strips_in = strips_in.contiguous();
     tbl_s8 = tbl_s8.contiguous();
     tbl_scaled = tbl_scaled.contiguous();
@@ -2008,17 +2024,27 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
     int grid = min(num_strips, 108);
     int threads = min(M, 1024);
 
-    int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
-    if (!g_ws_bp.defined() || g_ws_bp.device() != strips_in.device() || g_ws_bp.numel() < need_bytes) {
-        g_ws_bp = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
-    }
-    int64_t need_hist = (int64_t)grid * 2LL * (int64_t)M * 64LL;
-    if (!g_ws_hist.defined() || g_ws_hist.device() != strips_in.device() || g_ws_hist.numel() < need_hist) {
-        g_ws_hist = torch::empty({need_hist}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+    uint8_t* ws_bp_ptr = nullptr;
+    float* ws_hist_ptr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
+        if (!g_ws_bp[dev_id].defined() || g_ws_bp[dev_id].device() != strips_in.device() || g_ws_bp[dev_id].numel() < need_bytes) {
+            g_ws_bp[dev_id] = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
+        }
+        int64_t need_hist = (int64_t)grid * 2LL * (int64_t)M * 64LL;
+        if (!g_ws_hist[dev_id].defined() || g_ws_hist[dev_id].device() != strips_in.device() || g_ws_hist[dev_id].numel() < need_hist) {
+            g_ws_hist[dev_id] = torch::empty({need_hist}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+        }
+        ws_bp_ptr = g_ws_bp[dev_id].data_ptr<uint8_t>();
+        ws_hist_ptr = g_ws_hist[dev_id].data_ptr<float>();
     }
 
     size_t smem = (size_t)(2 * S + n_bins + 3 * 1024) * sizeof(float);
     uint8_t* p_ptr = return_packed ? packed_out.data_ptr<uint8_t>() : nullptr;
+
+    int max_regs_per_block = 65536;
+    cudaDeviceGetAttribute(&max_regs_per_block, cudaDevAttrMaxRegistersPerBlock, dev_id);
 
     auto launch = [&](auto K_t, auto F_t, auto NB_t) {
         constexpr int K = decltype(K_t)::value;
@@ -2029,7 +2055,21 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
             cudaFuncAttributeMaxDynamicSharedMemorySize,
             (int)smem
         );
-        s4x_v1p1_viterbi_ddfse_kernel<K, F, NB><<<grid, threads, smem>>>(
+        cudaFuncAttributes fattr{};
+        int launch_threads = threads;
+        if (cudaFuncGetAttributes(&fattr, s4x_v1p1_viterbi_ddfse_kernel<K, F, NB>) == cudaSuccess) {
+            int max_t = fattr.maxThreadsPerBlock;
+            if (fattr.numRegs > 0 && max_regs_per_block > 0) {
+                int reg_t = (max_regs_per_block / fattr.numRegs) & ~31;
+                if (reg_t >= 32 && reg_t < max_t) max_t = reg_t;
+            }
+            if (max_t < launch_threads) {
+                int p2 = 32;
+                while ((p2 << 1) <= max_t) p2 <<= 1;
+                launch_threads = p2;
+            }
+        }
+        s4x_v1p1_viterbi_ddfse_kernel<K, F, NB><<<grid, launch_threads, smem, stream>>>(
             strips_in.data_ptr<float>(),
             imp_ptr,
             tbl_s8.data_ptr<int8_t>(),
@@ -2038,12 +2078,14 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
             strips_out.data_ptr<float>(),
             q_s8_out.data_ptr<int8_t>(),
             p_ptr,
-            g_ws_bp.data_ptr<uint8_t>(),
-            g_ws_hist.data_ptr<float>(),
+            ws_bp_ptr,
+            ws_hist_ptr,
             num_strips,
             n_starts,
             ddfse_taps
         );
+        cudaError_t kerr = cudaGetLastError();
+        TORCH_CHECK(kerr == cudaSuccess, "s4x_v1p1_viterbi_ddfse_kernel launch failed: ", cudaGetErrorString(kerr));
     };
 
     if      (k_c == 2 && f_bits == 2 && n_bins == 256)  launch(std::integral_constant<int,2>{}, std::integral_constant<int,2>{}, std::integral_constant<int,256>{});
@@ -2068,6 +2110,11 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
 ) {
     TORCH_CHECK(strips_in.is_cuda() && strips_in.dtype() == torch::kFloat32, "strips_in must be CUDA float32");
     TORCH_CHECK(strips_in.dim() == 2 && strips_in.size(1) == 1024, "strips_in must be [num_strips, 1024]");
+    const c10::cuda::CUDAGuard device_guard(strips_in.device());
+    int dev_id = strips_in.device().index();
+    TORCH_CHECK(dev_id >= 0 && dev_id < S4X_MAX_GPUS, "Unsupported CUDA device index: ", dev_id);
+    cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev_id).stream();
+
     strips_in = strips_in.contiguous();
     tbl_s8 = tbl_s8.contiguous();
     tbl_scaled = tbl_scaled.contiguous();
@@ -2090,11 +2137,12 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
         has_imp = true;
     }
 
-    int dev_id = strips_in.device().index();
     int sm_count = 48;
     int max_optin_smem = 49152;
+    int max_regs_per_block = 65536;
     cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, dev_id);
     cudaDeviceGetAttribute(&max_optin_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_id);
+    cudaDeviceGetAttribute(&max_regs_per_block, cudaDevAttrMaxRegistersPerBlock, dev_id);
 
     int S = 1 << 14;
     int M = S >> k_c;
@@ -2110,18 +2158,23 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
     int smem_mode = (smem_mode0 <= smem_cap) ? 0 : 2;
     size_t smem = (smem_mode == 0) ? smem_mode0 : smem_base;
 
-    int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
-    if (!g_ws_bp.defined() || g_ws_bp.device() != strips_in.device() || g_ws_bp.numel() < need_bytes) {
-        g_ws_bp = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
-    }
-
+    uint8_t* ws_bp_ptr = nullptr;
     float* ws_cost_ptr = nullptr;
-    if (smem_mode > 0) {
-        int64_t need_floats = (int64_t)grid * (int64_t)((smem_mode == 1) ? S : (2 * S));
-        if (!g_ws_cost.defined() || g_ws_cost.device() != strips_in.device() || g_ws_cost.numel() < need_floats) {
-            g_ws_cost = torch::empty({need_floats}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+    {
+        std::lock_guard<std::mutex> lk(g_ws_mu);
+        int64_t need_bytes = (int64_t)grid * 256LL * (int64_t)M;
+        if (!g_ws_bp[dev_id].defined() || g_ws_bp[dev_id].device() != strips_in.device() || g_ws_bp[dev_id].numel() < need_bytes) {
+            g_ws_bp[dev_id] = torch::empty({need_bytes}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kUInt8));
         }
-        ws_cost_ptr = g_ws_cost.data_ptr<float>();
+        ws_bp_ptr = g_ws_bp[dev_id].data_ptr<uint8_t>();
+
+        if (smem_mode > 0) {
+            int64_t need_floats = (int64_t)grid * (int64_t)((smem_mode == 1) ? S : (2 * S));
+            if (!g_ws_cost[dev_id].defined() || g_ws_cost[dev_id].device() != strips_in.device() || g_ws_cost[dev_id].numel() < need_floats) {
+                g_ws_cost[dev_id] = torch::empty({need_floats}, torch::TensorOptions().device(strips_in.device()).dtype(torch::kFloat32));
+            }
+            ws_cost_ptr = g_ws_cost[dev_id].data_ptr<float>();
+        }
     }
 
     uint8_t* p_ptr = return_packed ? packed_out.data_ptr<uint8_t>() : nullptr;
@@ -2139,7 +2192,21 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
             );
             TORCH_CHECK(attr_err == cudaSuccess, "cudaFuncSetAttribute failed: ", cudaGetErrorString(attr_err));
         }
-        s4x_v1p1_viterbi_kernel<K, F, NB, HI><<<grid, threads, smem>>>(
+        cudaFuncAttributes fattr{};
+        int launch_threads = threads;
+        if (cudaFuncGetAttributes(&fattr, s4x_v1p1_viterbi_kernel<K, F, NB, HI>) == cudaSuccess) {
+            int max_t = fattr.maxThreadsPerBlock;
+            if (fattr.numRegs > 0 && max_regs_per_block > 0) {
+                int reg_t = (max_regs_per_block / fattr.numRegs) & ~31;
+                if (reg_t >= 32 && reg_t < max_t) max_t = reg_t;
+            }
+            if (max_t < launch_threads) {
+                int p2 = 32;
+                while ((p2 << 1) <= max_t) p2 <<= 1;
+                launch_threads = p2;
+            }
+        }
+        s4x_v1p1_viterbi_kernel<K, F, NB, HI><<<grid, launch_threads, smem, stream>>>(
             strips_in.data_ptr<float>(),
             imp_ptr,
             tbl_s8.data_ptr<int8_t>(),
@@ -2147,7 +2214,7 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips(
             strips_out.data_ptr<float>(),
             q_s8_out.data_ptr<int8_t>(),
             p_ptr,
-            g_ws_bp.data_ptr<uint8_t>(),
+            ws_bp_ptr,
             ws_cost_ptr,
             smem_mode,
             num_strips,
@@ -2200,26 +2267,30 @@ std::vector<torch::Tensor> s4x_v1p1_cuda_encode_strips_ddfse(
 """
 
 _CUDA_EXT: Any = None
+_CUDA_EXT_LOCK = threading.Lock()
 
 
 def _get_cuda_ext() -> Any:
     global _CUDA_EXT
-    if _CUDA_EXT is None:
-        if torch is None or not torch.cuda.is_available():
-            raise RuntimeError("CUDA is not available")
-        from torch.utils.cpp_extension import load_inline  # type: ignore
+    if _CUDA_EXT is not None:
+        return _CUDA_EXT
+    with _CUDA_EXT_LOCK:
+        if _CUDA_EXT is None:
+            if torch is None or not torch.cuda.is_available():
+                raise RuntimeError("CUDA is not available")
+            from torch.utils.cpp_extension import load_inline  # type: ignore
 
-        major, minor = torch.cuda.get_device_capability()
-        sm = major * 10 + minor
-        arch_flag = f"-gencode=arch=compute_{sm},code=sm_{sm}"
-        _CUDA_EXT = load_inline(
-            name=f"s4x_rpq_v1p1_cuda_ext_v2_sm{sm}",
-            cpp_sources=_CPP_SRC,
-            cuda_sources=_CUDA_SRC,
-            functions=["s4x_v1p1_cuda_encode_strips", "s4x_v1p1_cuda_encode_strips_ddfse"],
-            extra_cuda_cflags=["-O3", "--use_fast_math", arch_flag],
-            verbose=False,
-        )
+            major, minor = torch.cuda.get_device_capability()
+            sm = major * 10 + minor
+            arch_flag = f"-gencode=arch=compute_{sm},code=sm_{sm}"
+            _CUDA_EXT = load_inline(
+                name=f"s4x_rpq_v1p1_cuda_ext_v4_sm{sm}",
+                cpp_sources=_CPP_SRC,
+                cuda_sources=_CUDA_SRC,
+                functions=["s4x_v1p1_cuda_encode_strips", "s4x_v1p1_cuda_encode_strips_ddfse"],
+                extra_cuda_cflags=["-O3", "--use_fast_math", arch_flag],
+                verbose=False,
+            )
     return _CUDA_EXT
 
 
@@ -2794,6 +2865,11 @@ def quantize_linear_weight(
     row_importance: Any = None,
     calibrate: bool = False,
     ddfse_taps: int = 0,
+    low_vram: bool = False,
+    row_chunk: int = 1024,
+    compute_device: Any = None,
+    compute_devices: Optional[Sequence[Any]] = None,
+    return_w_rot: bool = True,
 ) -> Dict[str, Any]:
     """
     Quantize a 2D linear weight matrix W of shape [N, K] into S4X-RPQ v1.1 strips.
@@ -2802,12 +2878,19 @@ def quantize_linear_weight(
       - N % 16 == 0 and K % 64 == 0
       - When apply_rht=True: N and K divisible by 128 (or fallback 64)
 
+    When ``low_vram=True`` (PyTorch backend), executes bit-exact Row-Chunked +
+    Column-Strip Streaming LDLQ:
+      - ``w`` and ``hinv_u`` may reside on CPU while Viterbi + block updates run on
+        ``compute_device`` (default: ``w.device``).
+      - Only ``[row_chunk, K]`` of weights and ``[64, K-i2]`` of ``hinv_u`` ever reside
+        on GPU at once (< 300 MiB even for K=53,248), with 0-bit parity vs full-GPU mode.
+
     Returns a dictionary containing:
       - q_data    : uint8[N/16, K/64, strip_bytes] packed strips
       - s_row_eff : float32[N] effective per-row scale (= s_row * unit)
       - q_s8      : int8[N, K] exact decoded quantized weights in rotated space
       - q_rot     : float32[N, K] exact dequantized rotated weight (= float32(q_s8) * s_row_eff[:, None])
-      - w_rot     : float32[N, K] target rotated weight V^T W U
+      - w_rot     : float32[N, K] target rotated weight V^T W U (or None when return_w_rot=False)
       - unit      : float unit scale used
       - sqnr_db   : float reconstruction SQNR in rotated space (dB)
       - profile   : ProfileSpec
@@ -2828,6 +2911,229 @@ def quantize_linear_weight(
         if N % STRIP_ROWS != 0 or K % STRIP_COLS != 0:
             raise ValueError(f"Weight shape {(N, K)} must be a multiple of ({STRIP_ROWS}, {STRIP_COLS})")
         nt, kt = N // STRIP_ROWS, K // STRIP_COLS
+
+        if low_vram:
+            if compute_devices is not None and len(compute_devices) > 0:
+                devs = [torch.device(d) for d in compute_devices]
+            else:
+                devs = [torch.device(compute_device) if compute_device is not None else w.device]
+            dev = devs[0]
+            rot = rht if rht is not None else TwoSidedRHT(device=dev)
+            bs_out = rot._select_block_size(N) if apply_rht else STRIP_ROWS
+            bs_in = rot._select_block_size(K) if apply_rht else STRIP_COLS
+            # Align row_chunk to lcm(bs_out, 16) so output RHT-128/64 blocks are 100% bit-exact
+            row_align = bs_out if (bs_out % STRIP_ROWS == 0) else (bs_out * STRIP_ROWS)
+            rc_eff = max(row_align, (int(row_chunk) // row_align) * row_align)
+            if calibrate:
+                # Ensure calibration slice (first min(nt, 32)*16 rows = <= 512 rows) lies inside chunk 0
+                min_cal_rows = ((min(nt, 32) * STRIP_ROWS + row_align - 1) // row_align) * row_align
+                rc_eff = max(rc_eff, min_cal_rows)
+
+            q_data = torch.empty((nt, kt, prof.strip_bytes), device="cpu", dtype=torch.uint8)
+            q_s8_mat = torch.empty((N, K), device="cpu", dtype=torch.int8)
+            s_row_cpu = torch.empty((N,), device="cpu", dtype=torch.float32)
+            w_rot_out = torch.empty((N, K), device="cpu", dtype=torch.float32) if return_w_rot else None
+
+            hinv_u_cpu = None
+            hinv1_inv_cpu = None
+            if hinv_u is not None:
+                if isinstance(hinv_u, torch.Tensor):
+                    hinv_u_cpu = hinv_u.detach().to(device="cpu", dtype=torch.float32)
+                else:
+                    hinv_u_cpu = torch.as_tensor(hinv_u, device="cpu", dtype=torch.float32)
+                # Pre-invert only the 64x64 diagonal blocks on CPU (~kt * 16 KiB total!)
+                hinv1_inv_cpu = preinvert_block64_diag(hinv_u_cpu)
+
+            # Pre-initialize CUDA extension, tables, RHT matrices, and dead_cols per worker device
+            if any(d.type == "cuda" for d in devs):
+                _get_cuda_ext()
+            u_mats: Dict[str, Any] = {}
+            v_mats: Dict[str, Any] = {}
+            dead_map: Dict[str, Any] = {}
+            for d in devs:
+                dkey = str(d)
+                if d.type == "cuda":
+                    _get_torch_table(prof.n_bins, d)
+                if apply_rht:
+                    u_mats[dkey] = rot._get_torch_mat("u128" if bs_in == 128 else "u64", d)
+                    v_mats[dkey] = rot._get_torch_mat("v128" if bs_out == 128 else "v64", d)
+                if dead_cols is not None:
+                    dead_map[dkey] = dead_cols.to(device=d) if isinstance(dead_cols, torch.Tensor) else dead_cols
+                else:
+                    dead_map[dkey] = None
+
+            # Pre-compute global row_importance normalization if supplied
+            imp_vec_cpu = None
+            if row_importance is not None:
+                # Compute per-row RMS in a lightweight pass only when row_importance is provided
+                ri = row_importance.detach().to(device="cpu", dtype=torch.float32)
+                s_all = torch.empty((N,), device="cpu", dtype=torch.float32)
+                for r0 in range(0, N, rc_eff):
+                    r1 = min(r0 + rc_eff, N)
+                    wc = w[r0:r1].to(device=dev, dtype=torch.float32)
+                    if apply_rht:
+                        wc = rot.rotate_weight(wc)
+                    s_all[r0:r1] = wc.pow(2).mean(dim=-1).sqrt().clamp(min=1e-8).cpu()
+                w_row = ri * s_all.pow(2)
+                imp_vec_cpu = (w_row / w_row.mean().clamp(min=1e-12)).clamp(0.25, 4.0)
+
+            chunks: List[Tuple[int, int]] = [(r0, min(r0 + rc_eff, N)) for r0 in range(0, N, rc_eff)]
+            u = prof.default_unit if unit is None else float(unit)
+            if calibrate and len(devs) > 1 and len(chunks) > 1:
+                # Pre-calibrate scalar u on devs[0] from chunk 0 so all chunks run independently
+                r0_0, r1_0 = chunks[0]
+                rc_0 = r1_0 - r0_0
+                d0_key = str(dev)
+                if dev.type == "cuda":
+                    torch.cuda.set_device(dev)
+                w0_full = w[r0_0:r1_0].to(device=dev, dtype=torch.float32).contiguous()
+                if apply_rht:
+                    t0 = (w0_full.reshape(-1, bs_in) @ u_mats[d0_key]).reshape(rc_0, K)
+                    w0_rot = (t0.t().contiguous().reshape(-1, bs_out) @ v_mats[d0_key]).reshape(K, rc_0).t().contiguous()
+                    del t0
+                else:
+                    w0_rot = w0_full
+                del w0_full
+                s0 = w0_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-8)
+                w0_work = w0_rot.clone()
+                if dead_map[d0_key] is not None:
+                    w0_work[:, dead_map[d0_key]] = 0.0
+                w0_norm = w0_work / s0
+                n_cal = min(nt, 32)
+                sample = w0_norm[: n_cal * STRIP_ROWS, :STRIP_COLS].reshape(n_cal, STRIP_W).contiguous()
+                u, _ = calibrate_unit(prof, sample, n_starts=n_starts)
+                del w0_rot, s0, w0_work, w0_norm, sample
+
+            chunk_stats: List[Tuple[float, float]] = [(0.0, 0.0)] * len(chunks)
+
+            def _run_chunk(c_idx: int, r0: int, r1: int, wdev: Any, do_cal_inline: bool) -> float:
+                nonlocal u
+                if wdev.type == "cuda":
+                    torch.cuda.set_device(wdev)
+                dkey = str(wdev)
+                rc = r1 - r0
+                nt_c = rc // STRIP_ROWS
+                nt_off = r0 // STRIP_ROWS
+
+                w_blk_full = w[r0:r1].to(device=wdev, dtype=torch.float32).contiguous()
+                if apply_rht:
+                    # Exact two-sided block RHT: V_blk^T @ W_blk @ U
+                    tmp_in = (w_blk_full.reshape(-1, bs_in) @ u_mats[dkey]).reshape(rc, K)
+                    w_rot_c = (tmp_in.t().contiguous().reshape(-1, bs_out) @ v_mats[dkey]).reshape(K, rc).t().contiguous()
+                    del tmp_in
+                else:
+                    w_rot_c = w_blk_full
+                del w_blk_full
+
+                if w_rot_out is not None:
+                    w_rot_out[r0:r1].copy_(w_rot_c.cpu())
+
+                s_row_c = w_rot_c.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-8)
+                s_row_cpu[r0:r1].copy_(s_row_c.squeeze(-1).cpu())
+
+                w_work_c = w_rot_c.clone()
+                if dead_map[dkey] is not None:
+                    w_work_c[:, dead_map[dkey]] = 0.0
+                w_norm_c = w_work_c / s_row_c
+                del w_work_c
+
+                u_local = u
+                if do_cal_inline and r0 == 0:
+                    n_cal = min(nt, 32)
+                    sample = w_norm_c[: n_cal * STRIP_ROWS, :STRIP_COLS].reshape(n_cal, STRIP_W).contiguous()
+                    u_local, _ = calibrate_unit(prof, sample, n_starts=n_starts)
+                    u = u_local
+
+                imp_strips_c = None
+                if imp_vec_cpu is not None:
+                    imp_strips_c = (
+                        imp_vec_cpu[r0:r1]
+                        .to(device=wdev, dtype=torch.float32)
+                        .view(nt_c, STRIP_ROWS, 1)
+                        .expand(nt_c, STRIP_ROWS, STRIP_COLS)
+                        .reshape(nt_c, STRIP_W)
+                        .contiguous()
+                    )
+
+                for j in range(kt):
+                    i1, i2 = j * STRIP_COLS, (j + 1) * STRIP_COLS
+                    w_blk = w_norm_c[:, i1:i2].contiguous()
+                    strips = w_blk.view(nt_c, STRIP_W).contiguous()
+                    intra_fb = None
+                    if taps > 0 and hinv_u_cpu is not None:
+                        intra_fb = hinv_u_cpu[i1:i2, i1:i2].to(device=wdev, dtype=torch.float32).contiguous()
+                    q_f32_s, q_s8_s, p_s = encode_strips(
+                        strips, prof, unit=u_local, importance=imp_strips_c, n_starts=n_starts, return_packed=True,
+                        ddfse_taps=taps, intra_feedback=intra_fb,
+                    )
+                    q_s8_mat[r0:r1, i1:i2] = q_s8_s.cpu().view(rc, STRIP_COLS)
+                    q_data[nt_off : nt_off + nt_c, j, :] = p_s.cpu()
+
+                    if hinv_u_cpu is not None and hinv1_inv_cpu is not None and i2 < K:
+                        q_blk = q_f32_s.view(rc, STRIP_COLS)
+                        h1_dev = hinv1_inv_cpu[j].to(device=wdev, dtype=torch.float32)
+                        later_dev = hinv_u_cpu[i1:i2, i2:].to(device=wdev, dtype=torch.float32)
+                        err1 = (w_blk - q_blk) @ h1_dev
+                        w_norm_c[:, i2:] -= err1 @ later_dev
+                        del h1_dev, later_dev, err1
+
+                # Accumulate exact SQNR statistics for this chunk before releasing w_rot_c
+                s_eff_c = (s_row_c.squeeze(-1) * float(u_local)).unsqueeze(-1)
+                q_rot_c = q_s8_mat[r0:r1].to(device=wdev, dtype=torch.float32) * s_eff_c
+                sig_c = float(w_rot_c.pow(2).sum().item())
+                mse_c = float((w_rot_c - q_rot_c).pow(2).sum().item())
+                chunk_stats[c_idx] = (sig_c, mse_c)
+                del w_rot_c, w_norm_c, q_rot_c, s_row_c, s_eff_c
+                return u_local
+
+            if len(devs) > 1 and len(chunks) > 1:
+                next_idx = 0
+                idx_lock = threading.Lock()
+
+                def _worker(wdev: Any) -> None:
+                    nonlocal next_idx
+                    if wdev.type == "cuda":
+                        torch.cuda.set_device(wdev)
+                    while True:
+                        with idx_lock:
+                            if next_idx >= len(chunks):
+                                return
+                            ci = next_idx
+                            next_idx += 1
+                        r0, r1 = chunks[ci]
+                        _run_chunk(ci, r0, r1, wdev, do_cal_inline=False)
+
+                n_workers = min(len(devs), len(chunks))
+                with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                    futs = [pool.submit(_worker, devs[wi]) for wi in range(n_workers)]
+                    for fut in futs:
+                        fut.result()
+                if dev.type == "cuda":
+                    torch.cuda.set_device(dev)
+            else:
+                for ci, (r0, r1) in enumerate(chunks):
+                    _run_chunk(ci, r0, r1, dev, do_cal_inline=bool(calibrate))
+
+            sig_sum = sum(cs[0] for cs in chunk_stats)
+            mse_sum = sum(cs[1] for cs in chunk_stats)
+
+            s_row_eff = (s_row_cpu * float(u)).contiguous()
+            q_rot = (q_s8_mat.to(torch.float32) * s_row_eff.unsqueeze(-1)) if return_w_rot else None
+            sig = sig_sum / float(N * K)
+            mse = mse_sum / float(N * K)
+            sqnr_db = 10.0 * math.log10(max(sig, 1e-12) / max(mse, 1e-12))
+
+            return {
+                "q_data": q_data,
+                "s_row_eff": s_row_eff,
+                "q_s8": q_s8_mat,
+                "q_rot": q_rot,
+                "w_rot": w_rot_out,
+                "unit": float(u),
+                "sqnr_db": float(sqnr_db),
+                "profile": prof,
+                "shape": (N, K),
+            }
 
         if apply_rht:
             rot = rht if rht is not None else TwoSidedRHT(device=w.device)

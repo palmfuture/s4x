@@ -2998,8 +2998,10 @@ def quantize_linear_weight(
                     min_free_b = 0
                 hinv_bytes = (K * K * 4 + kt * STRIP_COLS * STRIP_COLS * 4) if hinv_u_cpu is not None else 0
                 n_even = max(row_align, (((N + len(devs) - 1) // len(devs) + row_align - 1) // row_align) * row_align)
-                # Working buffers for one balanced chunk: w_rot + w_norm + q_s8 + q_data (~10 B/elem) + 1.2 GiB headroom
-                est_even_bytes = hinv_bytes + int(n_even * K * 12) + int(1.2 * (1024 ** 3))
+                # Conservative per-element peak during RHT + work buffers + cuBLAS/allocator headroom
+                est_bytes_per_elem = 20
+                headroom_b = int(1.8 * (1024 ** 3))
+                est_even_bytes = hinv_bytes + int(n_even * K * est_bytes_per_elem) + headroom_b
                 if min_free_b >= est_even_bytes:
                     gpu_res_hinv = True
                     # Partition N evenly across len(devs) aligned to row_align so ALL GPUs finish simultaneously!
@@ -3018,39 +3020,48 @@ def quantize_linear_weight(
                     else:
                         chunks = [(0, N)]
                 else:
-                    # Fallback to row_chunk sizing, still keeping Hinv_u on GPU if K^2 fits with rc_eff
-                    est_rc_bytes = hinv_bytes + int(rc_eff * K * 12) + int(1.2 * (1024 ** 3))
-                    if min_free_b >= est_rc_bytes:
+                    # Pick the largest VRAM-safe aligned chunk size (capped at 16384 rows for huge lm_head)
+                    est_rc_with_hinv = hinv_bytes + int(rc_eff * K * est_bytes_per_elem) + headroom_b
+                    if min_free_b >= est_rc_with_hinv:
                         gpu_res_hinv = True
-                    chunks = [(r0, min(r0 + rc_eff, N)) for r0 in range(0, N, rc_eff)]
+                        avail_for_chunk = max(0, min_free_b - hinv_bytes - headroom_b)
+                    else:
+                        avail_for_chunk = max(0, min_free_b - headroom_b)
+                    max_safe_rows = int(avail_for_chunk // max(1, K * est_bytes_per_elem))
+                    max_safe_rows = (max_safe_rows // row_align) * row_align
+                    chunk_rows = max(rc_eff, min(max_safe_rows, n_even, 16384))
+                    chunk_rows = max(row_align, (chunk_rows // row_align) * row_align)
+                    chunks = [(r0, min(r0 + chunk_rows, N)) for r0 in range(0, N, chunk_rows)]
             else:
                 chunks = [(r0, min(r0 + rc_eff, N)) for r0 in range(0, N, rc_eff)]
 
             u = prof.default_unit if unit is None else float(unit)
             if calibrate and len(devs) > 1 and len(chunks) > 1:
-                # Pre-calibrate scalar u on devs[0] from chunk 0 so all chunks run independently
+                # Pre-calibrate scalar u on devs[0] from only the first min(nt, 32) strips (bit-exact w/ RHT block alignment)
                 r0_0, r1_0 = chunks[0]
-                rc_0 = r1_0 - r0_0
+                n_cal = min(nt, 32)
+                cal_rows = min(
+                    r1_0 - r0_0,
+                    max(row_align, ((n_cal * STRIP_ROWS + row_align - 1) // row_align) * row_align),
+                )
                 d0_key = str(dev)
                 if dev.type == "cuda":
                     torch.cuda.set_device(dev)
-                w0_full = w[r0_0:r1_0].to(device=dev, dtype=torch.float32).contiguous()
+                w0_full = w[r0_0 : r0_0 + cal_rows].to(device=dev, dtype=torch.float32).contiguous()
                 if apply_rht:
-                    t0 = (w0_full.reshape(-1, bs_in) @ u_mats[d0_key]).reshape(rc_0, K)
-                    w0_rot = (t0.t().contiguous().reshape(-1, bs_out) @ v_mats[d0_key]).reshape(K, rc_0).t().contiguous()
+                    t0 = (w0_full.reshape(-1, bs_in) @ u_mats[d0_key]).reshape(cal_rows, K)
+                    w0_rot = (t0.t().contiguous().reshape(-1, bs_out) @ v_mats[d0_key]).reshape(K, cal_rows).t().contiguous()
                     del t0
                 else:
                     w0_rot = w0_full
                 del w0_full
                 s0 = w0_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-8)
-                w0_work = w0_rot.clone()
+                w0_norm = w0_rot / s0
                 if dead_map[d0_key] is not None:
-                    w0_work[:, dead_map[d0_key]] = 0.0
-                w0_norm = w0_work / s0
-                n_cal = min(nt, 32)
+                    w0_norm[:, dead_map[d0_key]] = 0.0
                 sample = w0_norm[: n_cal * STRIP_ROWS, :STRIP_COLS].reshape(n_cal, STRIP_W).contiguous()
                 u, _ = calibrate_unit(prof, sample, n_starts=n_starts)
-                del w0_rot, s0, w0_work, w0_norm, sample
+                del w0_rot, s0, w0_norm, sample
 
             chunk_stats: List[Tuple[float, float]] = [(0.0, 0.0)] * len(chunks)
 
@@ -3087,11 +3098,9 @@ def quantize_linear_weight(
                 s_row_c = w_rot_c.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp(min=1e-8)
                 s_row_cpu[r0:r1].copy_(s_row_c.squeeze(-1).cpu())
 
-                w_work_c = w_rot_c.clone()
+                w_norm_c = w_rot_c / s_row_c
                 if dead_map[dkey] is not None:
-                    w_work_c[:, dead_map[dkey]] = 0.0
-                w_norm_c = w_work_c / s_row_c
-                del w_work_c
+                    w_norm_c[:, dead_map[dkey]] = 0.0
 
                 u_local = u
                 if do_cal_inline and r0 == 0:
@@ -3145,11 +3154,14 @@ def quantize_linear_weight(
                             del h1_dev, later_dev
                         del err1
 
-                # Accumulate exact SQNR statistics on device before single bulk D2H copy
+                # Free w_norm_c immediately before SQNR/dequant and compute sig/mse with 0 extra full-matrix buffers
+                del w_norm_c
                 s_eff_c = (s_row_c.squeeze(-1) * float(u_local)).unsqueeze(-1)
                 q_rot_c = q_s8_c_dev.to(dtype=torch.float32) * s_eff_c
-                sig_c = float(w_rot_c.pow(2).sum().item())
-                mse_c = float((w_rot_c - q_rot_c).pow(2).sum().item())
+                sig_c = float(torch.dot(w_rot_c.reshape(-1), w_rot_c.reshape(-1)).item())
+                w_rot_c.sub_(q_rot_c)
+                mse_c = float(torch.dot(w_rot_c.reshape(-1), w_rot_c.reshape(-1)).item())
+                del w_rot_c
                 chunk_stats[c_idx] = (sig_c, mse_c)
 
                 # Optional parallel in-place dequantization right on worker GPU (0 extra H2D/D2H round-trip!)
@@ -3168,7 +3180,7 @@ def quantize_linear_weight(
 
                 q_s8_mat[r0:r1].copy_(q_s8_c_dev.cpu())
                 q_data[nt_off : nt_off + nt_c].copy_(q_data_c_dev.cpu())
-                del w_rot_c, w_norm_c, q_rot_c, s_row_c, s_eff_c, q_s8_c_dev, q_data_c_dev
+                del q_rot_c, s_row_c, s_eff_c, q_s8_c_dev, q_data_c_dev
                 return u_local
 
             if len(devs) > 1 and len(chunks) > 1:

@@ -668,13 +668,19 @@ def _add_quantize_arguments(parser: argparse.ArgumentParser, default_mode: str =
         "--embed-dtype",
         default="int8_per_row",
         choices=["int8_per_row", "keep"],
-        help="Embedding/lm_head storage mode (default: int8_per_row).",
+        help="Input embedding storage mode (default: int8_per_row).",
+    )
+    parser.add_argument(
+        "--lm-head-dtype",
+        default="auto",
+        choices=["auto", "keep", INT8_PER_ROW_RATE, *sorted(PROFILES.keys())],
+        help="Output lm_head storage mode: 'auto' (follows --embed-dtype), 'keep', 'int8_per_row', or S4X trellis profile (e.g. 'rpq_3p0').",
     )
     parser.add_argument(
         "--vision-dtype",
         default="keep",
-        choices=["keep", INT8_PER_ROW_RATE],
-        help="Vision tower linear weight storage mode for VLMs: 'keep' (BF16/FP16) or 'int8_per_row' (default: keep).",
+        choices=["keep", INT8_PER_ROW_RATE, *sorted(PROFILES.keys())],
+        help="Vision tower linear weight storage mode for VLMs: 'keep', 'int8_per_row', or S4X trellis profile (e.g. 'rpq_2p5'; non-div64 weights fall back to int8_per_row).",
     )
     parser.add_argument(
         "--device",
@@ -903,6 +909,7 @@ def _dispatch_quantize(args: argparse.Namespace) -> int:
             dense_dtype=args.dense_dtype,
             act_mode=args.act_mode,
             embed_dtype=args.embed_dtype,
+            lm_head_dtype=args.lm_head_dtype,
             vision_dtype=args.vision_dtype,
             device=args.device,
             n_starts=args.n_starts,

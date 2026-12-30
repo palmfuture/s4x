@@ -94,6 +94,7 @@ try:
         rotate_hessian_f64,
     )
     from .sequential_ptq import (
+        compute_damped_hinv_upper_f32_gpu_lowmem,
         compute_damped_hinv_upper_f64,
         compute_damped_hinv_upper_f64_cpu_lowmem,
         dequantize_rotated_weight,
@@ -149,6 +150,7 @@ except ImportError:
         rotate_hessian_f64,
     )
     from sequential_ptq import (  # type: ignore
+        compute_damped_hinv_upper_f32_gpu_lowmem,
         compute_damped_hinv_upper_f64,
         compute_damped_hinv_upper_f64_cpu_lowmem,
         dequantize_rotated_weight,
@@ -1018,6 +1020,7 @@ def quantize_hf_sequential_xq(
     dense_dtype: str = "auto",
     act_mode: str = "a8_b128",
     embed_dtype: str = "int8_per_row",
+    lm_head_dtype: str = "auto",
     vision_dtype: str = "keep",
     device: str = "auto",
     n_starts: int = 2,
@@ -1241,6 +1244,7 @@ def quantize_hf_sequential_xq(
         f"rates={alloc_meta.get('rate_counts') if alloc_meta else {}}"
     )
 
+    eff_lm_head_dtype = embed_dtype if lm_head_dtype == "auto" else lm_head_dtype
     cfg_fingerprint = compute_config_fingerprint(
         {
             "model": str(model_arg),
@@ -1250,6 +1254,7 @@ def quantize_hf_sequential_xq(
             "profile": prof.name,
             "dense_dtype": eff_dense_dtype,
             "embed_dtype": embed_dtype,
+            "lm_head_dtype": eff_lm_head_dtype,
             "vision_dtype": vision_dtype,
             "apply_rht": bool(apply_rht),
             "n_starts": int(n_starts),
@@ -1712,9 +1717,23 @@ def quantize_hf_sequential_xq(
                 nt_m = int(n_tok.get(grp_leader, 0))
                 H_raw_cpu = h_acc.pop(grp_leader, None)
 
-                # Compute exact FP64 Cholesky ONCE per shared Hessian group strictly on CPU (0 B VRAM)
+                # Compute Cholesky ONCE per shared Hessian group (GPU FP32 w/ auto CPU FP64 fallback, or strict CPU FP64)
                 Hinv_u_cpu = None
                 dead_cpu = None
+                chol_use_f32 = (cholesky_precision == "fp32" and dev.type == "cuda")
+
+                def _run_lowmem_chol(H_in: Any, consume: bool) -> Tuple[Any, Any]:
+                    if chol_use_f32:
+                        hu, dd, fb = compute_damped_hinv_upper_f32_gpu_lowmem(
+                            H_in, damp_pct=use_damp, device=dev, consume_input=consume
+                        )
+                        if fb:
+                            _log(f"    [CHOL] L{lid:02d} K={K_dim}: GPU FP32 fell back to exact CPU FP64")
+                        return hu, dd
+                    return compute_damped_hinv_upper_f64_cpu_lowmem(
+                        H_in, damp_pct=use_damp, consume_input=consume
+                    )
+
                 if nt_m > 0 and H_raw_cpu is not None:
                     H_raw_cpu.div_(float(nt_m))
                     if role0 == "routed_expert" and K_dim in h_moe_shared_rot:
@@ -1722,19 +1741,13 @@ def quantize_hf_sequential_xq(
                             H_raw_cpu, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
                         )
                         del H_raw_cpu
-                        Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
-                            H_blended, damp_pct=use_damp, consume_input=True
-                        )
+                        Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_blended, consume=True)
                         del H_blended
                     else:
-                        Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
-                            H_raw_cpu, damp_pct=use_damp, consume_input=True
-                        )
+                        Hinv_u_cpu, dead_cpu = _run_lowmem_chol(H_raw_cpu, consume=True)
                         del H_raw_cpu
                 elif role0 == "routed_expert" and K_dim in h_moe_shared_rot:
-                    Hinv_u_cpu, dead_cpu = compute_damped_hinv_upper_f64_cpu_lowmem(
-                        h_moe_shared_rot[K_dim], damp_pct=use_damp, consume_input=False
-                    )
+                    Hinv_u_cpu, dead_cpu = _run_lowmem_chol(h_moe_shared_rot[K_dim], consume=False)
                 _release_mem(dev)
 
                 for rel_name, full_name, mod in members:
@@ -2107,6 +2120,67 @@ def quantize_hf_sequential_xq(
         cur_bytes += nb
         total_bytes += nb
 
+    def _quantize_non_layer_trellis(pref: str, t_2d: Any, rate_name: str) -> None:
+        shape = tuple(int(d) for d in t_2d.shape)
+        t_prof = get_profile(rate_name)
+        res_nl = quantize_linear_weight(
+            t_2d.detach().to(device="cpu", dtype=torch.float32) if use_low_vram else t_2d.detach().to(device=dev, dtype=torch.float32),
+            profile=t_prof,
+            rht=rht,
+            n_starts=n_starts,
+            apply_rht=apply_rht,
+            hinv_u=None,
+            calibrate=calibrate_unit,
+            low_vram=use_low_vram,
+            row_chunk=row_chunk,
+            compute_device=dev,
+            compute_devices=compute_devices,
+            return_w_rot=False,
+        )
+        if t_prof.name not in gate_verified_profiles:
+            _run_pre_export_0bit_spot_check(res_nl["q_data"], res_nl["q_s8"], t_prof.name)
+            gate_verified_profiles.add(t_prof.name)
+        _add_tensor_streaming(f"{pref}.q_data", res_nl["q_data"].detach().cpu().contiguous())
+        _add_tensor_streaming(f"{pref}.s_row_eff", res_nl["s_row_eff"].detach().cpu().contiguous())
+        layers_meta[pref] = build_layer_manifest_entry(pref, shape, t_prof)
+
+    def _handle_non_layer_tensor(pname: str, t_val: Any) -> None:
+        is_lm = ("lm_head" in pname or "embed_out" in pname) and t_val.dim() == 2
+        is_emb = _is_embed_name(pname) and not is_lm and t_val.dim() == 2
+        is_vis = _is_vision_linear_name(pname) and t_val.dim() == 2
+        skipped = _matches_any_pattern(pname, skip_list)
+        if is_lm and not skipped:
+            pref = pname[:-7] if pname.endswith(".weight") else pname
+            if eff_lm_head_dtype in PROFILES and (int(t_val.shape[0]) % 64 == 0 and int(t_val.shape[1]) % 64 == 0):
+                _log(f"[FINALIZE] Quantizing {pref} {tuple(int(d) for d in t_val.shape)} -> {eff_lm_head_dtype}...")
+                _quantize_non_layer_trellis(pref, t_val, eff_lm_head_dtype)
+                return
+            if eff_lm_head_dtype == INT8_PER_ROW_RATE or (eff_lm_head_dtype in PROFILES):
+                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
+                _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
+                _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
+                embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(t_val.shape[0]), int(t_val.shape[1])]}
+                return
+        elif is_emb and not skipped and embed_dtype == INT8_PER_ROW_RATE:
+            pref = pname[:-7] if pname.endswith(".weight") else pname
+            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
+            _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
+            _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
+            embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(t_val.shape[0]), int(t_val.shape[1])]}
+            return
+        elif is_vis and not skipped and vision_dtype != "keep":
+            pref = pname[:-7]
+            if vision_dtype in PROFILES and (int(t_val.shape[0]) % 64 == 0 and int(t_val.shape[1]) % 64 == 0):
+                _quantize_non_layer_trellis(pref, t_val, vision_dtype)
+                return
+            # Fallback to int8_per_row for non-div64 vision weights (e.g. patch_embedding) or when vision_dtype=int8_per_row
+            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
+            _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
+            _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
+            layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in t_val.shape), INT8_PER_ROW_RATE)
+            return
+        _add_tensor_streaming(pname, t_val)
+
     if stream_loader is not None:
         # Stream pre-quantized input embeddings from staging shard first
         if embed_staging_file.exists():
@@ -2121,23 +2195,11 @@ def quantize_hf_sequential_xq(
             skip_names=quantized_embed_param_names,
             dtype=stream_loader.default_dtype,
         ):
-            if _is_embed_name(pname) and embed_dtype == "int8_per_row" and t_val.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-                pref = pname[:-7] if pname.endswith(".weight") else pname
-                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
-                _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
-                _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
-                embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(t_val.shape[0]), int(t_val.shape[1])]}
-            elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and t_val.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-                pref = pname[:-7]
-                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(t_val)
-                _add_tensor_streaming(f"{pref}.weight_i8", q_i8)
-                _add_tensor_streaming(f"{pref}.scale_f32", sc_f32)
-                layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in t_val.shape), INT8_PER_ROW_RATE)
-            else:
-                _add_tensor_streaming(pname, t_val)
+            _handle_non_layer_tensor(pname, t_val)
             del t_val
     else:
-        final_tensors: Dict[str, Any] = dict(embed_export_tensors)
+        for k, t in sorted(embed_export_tensors.items()):
+            _add_tensor_streaming(k, t)
         seen_data_ptrs: Dict[int, str] = {}
 
         for pname, param in model.named_parameters():
@@ -2149,20 +2211,7 @@ def quantize_hf_sequential_xq(
             # Handle tied lm_head <-> embed_tokens cleanly
             if param.data_ptr() in seen_data_ptrs and _is_embed_name(pname):
                 continue
-            if _is_embed_name(pname) and embed_dtype == "int8_per_row" and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-                pref = pname[:-7] if pname.endswith(".weight") else pname
-                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
-                final_tensors[f"{pref}.weight_i8"] = q_i8
-                final_tensors[f"{pref}.scale_f32"] = sc_f32
-                embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
-            elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
-                pref = pname[:-7]
-                q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
-                final_tensors[f"{pref}.weight_i8"] = q_i8
-                final_tensors[f"{pref}.scale_f32"] = sc_f32
-                layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in param.shape), INT8_PER_ROW_RATE)
-            else:
-                final_tensors[pname] = param.detach().cpu().clone()
+            _handle_non_layer_tensor(pname, param.data.detach().cpu().clone())
             seen_data_ptrs[param.data_ptr()] = pname
 
         for bname, buf in model.named_buffers():
@@ -2173,11 +2222,7 @@ def quantize_hf_sequential_xq(
             leaf = parts[-1]
             if leaf in getattr(owner, "_non_persistent_buffers_set", ()):
                 continue
-            final_tensors[bname] = buf.detach().cpu().clone()
-
-        for k, t in sorted(final_tensors.items()):
-            _add_tensor_streaming(k, t)
-        del final_tensors
+            _add_tensor_streaming(bname, buf.detach().cpu().clone())
 
     for lid in range(num_layers):
         rec = completed_layers[str(lid)]

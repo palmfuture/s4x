@@ -8,8 +8,10 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 |---|---|
 | `s4x_trellis_encoder.py` | Standalone Viterbi trellis encoder (`V = 4`, `L = 14`, `H1` hash), exact symmetric `int8` quantile tables (`256 B` / `1,024 B`), two-sided `RHT-128` (`xorshift32` seeds `u128=20261226`, `v128=20261227`), and `16x64` strip packing across all 4 profiles. Supports bit-exact fast CUDA (`bf_lut` double-buffering, `float4` warp-cooperative reductions, `__stcs` backpointers, dynamic `smem_mode` for `sm_86`/`sm_121` 99 KiB SMEM, batched `preinvert_block64_diag`), fast C99 CPU (`ctypes`), and pure-Python fallback. |
 | `s4x_exporter.py` | Strict `256 B`-aligned `.safetensors` writer (`__s4x_align_pad_*` + header alignment padding), verifier, sharder, `s4x_manifest.json` generator, per-row symmetric `INT8` embedding quantizer (`weight_i8` + `scale_f32`), and `config.json` updater. |
-| `cli.py` | Layer-by-layer HuggingFace Transformer checkpoint quantization CLI (supports `--target-size` and `--allocation-plan`). |
-| `auto_alloc.py` | Target-size parser, S4X Standard (A+) pure-v1.1 adjacent-tier monotonic allocator (`build_aplus_allocation`: Dense+MTP locked at `rpq_4p0`, `0x rht_i8`, adjacent `+0.5 bpw` expert upgrades `down_proj`-first), simple baseline, exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator across the 4 normative profiles. |
+| `cli.py` | Unified `s4x-quant` CLI (`quantize`, `plan`, `status`, `verify`) supporting any HuggingFace Dense or MoE model, Sequential `X_q` + Routed-H PTQ, rolling `X_q` checkpointing & auto-resume, S4X Standard (A+) `int8_per_row` preservation, and `--push-to-hub`. |
+| `hf_sequential.py` | Universal layer-by-layer Sequential `X_q` + Routed-H PTQ engine for any HuggingFace Transformer (Llama, Qwen2/2.5/3/4, Mistral, Mixtral, DeepSeek, Gemma, Phi, GPT-2/NeoX, OPT, etc.) with streaming FP64 Hessians, in-place `V Q_rot U^T` propagation, and bounded-RAM shard merging. |
+| `xq_checkpoint.py` | Crash-safe atomic rolling `X_q` checkpoint manager (bounded to 1 latest layer on disk by default, SHA-256 verified resume, auto-cleanup on completion, optional `--keep-xq` / `--keep-all-xq`). |
+| `auto_alloc.py` | Target-size parser, updated S4X Standard (A+) allocator (`build_aplus_allocation`: preserves critical dense trunk / shared experts / MTP at `int8_per_row` by default — or `rpq_4p0` on request — with adjacent `+0.5 bpw` routed-expert upgrades `down_proj`-first), simple baseline, exact Multiple-Choice Knapsack DP solver, and `>=10%` KL gate evaluator. |
 | `routed_hessian.py` | Clean-room S4X Standard (A+) damped Routed-Expert Per-Expert Hessian LDLQ (`damp=0.3`, `>=4*K` shrinkage blending, FP64 block-RHT rotation, vectorized Block-64 LDLQ with `preinvert_block64_diag`, and `-1.0 dB` SQNR guardrail). |
 | `sequential_ptq.py` | Clean-room S4X Dense ASR Standard (`seq_fleurs_xq`) layer-by-layer Sequential `X_q` PTQ (`damp=0.05`, `n_starts=4`, per-layer optimal unit, in-place `V Q_rot U^T` error propagation, and optional QEP correction). |
 | `recipes/qwen4_35b_a3b.json` | Verified quantization recipe for `Qwen/Qwen4-35B-A3B` with calibrated units, preserved BF16 tensors, S4X Standard (A+) Routed-H LDLQ, and `80,189`-position KL ablation results. |
@@ -26,7 +28,62 @@ Clean-room Apache-2.0 encoder, checkpoint exporter, and CLI for the normative **
 | `rpq_3p5` | `3.5` | `2` | `3` | `256` | `448` |
 | `rpq_4p0` | `4.0` | `4` | `3` | `1024` | `512` |
 
-## CLI Usage
+## Installation & `s4x-quant` CLI
+
+Install the `s4x-quant` CLI directly from this repository:
+
+```bash
+# Full PyTorch + Transformers Sequential X_q + Routed-H quantizer
+pip install -e ".[torch]"
+# Or directly from GitHub:
+pip install "s4x-rpq[torch] @ git+https://github.com/palmfuture/s4x.git"
+```
+
+### 1. Sequential `X_q` + Routed-H Quantization (Recommended — Any HF Dense or MoE Model)
+
+Automatically discovers transformer layers across HuggingFace architectures (Llama, Qwen2/2.5/3/4, Mistral, Mixtral, DeepSeek, Gemma, Phi, GPT-2/NeoX, OPT, etc.), preserves critical weights in **`int8_per_row`** per updated S4X Standard (A+), and **always saves a rolling 1-layer `X_q` checkpoint** for instant resume after OOM/preemption:
+
+```bash
+s4x-quant quantize \
+    --model Qwen/Qwen2.5-7B-Instruct \
+    --output ./qwen25-7b-s4x-3p0 \
+    --profile rpq_3p0 \
+    --calib-data wikitext \
+    --n-seqs 128 \
+    --seq-len 2048 \
+    --device auto
+```
+
+For MoE models with a target checkpoint size (S4X Standard A+: critical dense trunk / attention / shared experts / MTP preserved at `int8_per_row` + adjacent-tier routed experts `down_proj`-first):
+
+```bash
+s4x-quant quantize \
+    --model Qwen/Qwen3-30B-A3B \
+    --output ./qwen3-30b-s4x-aplus \
+    --target-size 12.77GiB \
+    --alloc-strategy aplus \
+    --dense-dtype int8_per_row \
+    --calib-data wikitext \
+    --push-to-hub username/Qwen3-30B-A3B-S4X-RPQ-v1.1
+```
+
+### 2. Inspect, Resume, Plan & Verify
+
+```bash
+# Check progress of an interrupted run (instant, no GPU/PyTorch needed)
+s4x-quant status ./qwen25-7b-s4x-3p0
+
+# Resume automatically from the last completed layer's rolling X_q (zero replay)
+s4x-quant quantize --model Qwen/Qwen2.5-7B-Instruct --output ./qwen25-7b-s4x-3p0 --profile rpq_3p0
+
+# Dry-run an S4X Standard (A+) bit-allocation plan from safetensors headers only
+s4x-quant plan --model ./local-moe --target-size 12.77GiB --strategy aplus --output plan.json
+
+# Verify 256 B alignment, s4x_manifest.json, and config.json
+s4x-quant verify ./qwen25-7b-s4x-3p0
+```
+
+### 3. Legacy Weight-Only CLI (Zero-Dependency CPU/GPU)
 
 ```bash
 python3 quantizer/cli.py \
@@ -39,16 +96,27 @@ python3 quantizer/cli.py \
 ```
 
 Key options:
+- `--mode`: `sequential` (default in `s4x-quant quantize`: layer-by-layer Sequential `X_q` + Routed-H + rolling resume) or `weight-only`.
 - `--profile`: `rpq_2p5`, `rpq_3p0` (default), `rpq_3p5`, or `rpq_4p0`.
+- `--dense-dtype`: precision for critical dense trunk in MoE models (`auto` -> `int8_per_row` per updated A+, or explicit `int8_per_row` / `rpq_4p0` / `profile`).
+- `--int8-modules`: comma-separated module substrings to preserve at per-row symmetric INT8 (`weight_i8` + `scale_f32`) on any model.
+- `--protect-boundary-layers`: for dense-only models, preserve first and last transformer layers at `int8_per_row`.
 - `--act-mode`: `a8_b128` (default) or `a8_tok`.
 - `--embed-dtype`: `int8_per_row` (default) or `keep`.
+- `--calib-data`: `wikitext` (default), `synthetic`, local `.txt`/`.jsonl`/`.json`/`.pt`, or HF dataset spec `name[:config[:split]]`.
+- `--n-seqs` / `--seq-len`: calibration token count (default `128 × 2048 = 262,144` tokens).
+- `--dense-damp` / `--expert-damp`: Cholesky damping (`0.05` dense / `0.3` routed experts).
+- `--xq-dir` / `--xq-dtype`: rolling `X_q` checkpoint location (`<output>/.s4x_xq_ckpt`) and storage dtype (`bf16` default).
+- `--no-resume` / `--force-resume`: auto-resume is enabled by default whenever a verified `X_q` checkpoint exists.
+- `--keep-xq` / `--keep-all-xq`: rolling 1-layer checkpoint is cleaned up automatically after verified completion; pass `--keep-xq` to retain the final `X_q` snapshot or `--keep-all-xq` to retain every layer.
 - `--device`: `auto` (CUDA if available, else CPU), `cpu`, or `cuda`.
 - `--n-starts`: tail-biting Viterbi seed starts in `[1, 4]` (default: `2`).
 - `--calibrate-unit`: run per-layer unit grid search instead of profile default `u0`.
 - `--max-shard-gb`: maximum `.safetensors` shard size in GiB (default: `4.5`).
 - `--skip-modules`: comma-separated module name substrings to keep unquantized.
-- `--target-size`: target checkpoint weight size (e.g. `12.77GiB`, `14GB`) using the 4 normative profiles only (`rpq_2p5..rpq_4p0`). Defaults to the verified simple heuristic (`dense_trunk` at `rpq_4p0` + `routed_experts` uniformly/adjacently matched to budget).
-- `--allocation-plan`: path to a JSON plan mapping tensor prefixes to normative profiles (`rpq_2p5..rpq_4p0`).
+- `--target-size` / `--alloc-strategy`: target checkpoint size (e.g. `12.77GiB`) with `aplus` (default) or `simple`.
+- `--allocation-plan`: path to a JSON plan mapping tensor prefixes to normative profiles (`rpq_2p5..rpq_4p0`) or `int8_per_row`.
+- `--push-to-hub`: optional HuggingFace Hub repo ID to upload the finished checkpoint (`--private`, `--hf-token`).
 
 ### Empirical Default Selection (`Qwen4-35B-A3B`, `80,189` positions)
 

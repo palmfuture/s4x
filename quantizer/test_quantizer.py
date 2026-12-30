@@ -65,8 +65,9 @@ from s4x_exporter import (  # noqa: E402
     verify_aligned_safetensors,
     write_aligned_safetensors,
 )
-from cli import quantize_checkpoint  # noqa: E402
+from cli import main as cli_main, quantize_checkpoint  # noqa: E402
 from auto_alloc import (  # noqa: E402
+    INT8_PER_ROW_RATE,
     NORMATIVE_RATES,
     TensorAllocationItem,
     build_aplus_allocation,
@@ -796,23 +797,50 @@ def test_11_aplus_allocator_and_routed_h_ldlq() -> None:
             )
         )
 
+    dense_i8 = sum(it.bytes_by_rate[INT8_PER_ROW_RATE] for it in items if it.role == "dense_trunk")
     dense_4p0 = sum(it.bytes_by_rate["rpq_4p0"] for it in items if it.role == "dense_trunk")
     exp_3p0 = sum(it.bytes_by_rate["rpq_3p0"] for it in items if it.role == "routed_expert")
     exp_3p5 = sum(it.bytes_by_rate["rpq_3p5"] for it in items if it.role == "routed_expert")
-    mid_budget = dense_4p0 + (exp_3p0 + exp_3p5) // 2
 
-    alloc, meta = build_aplus_allocation(items, mid_budget)
+    # 1a. Updated S4X Standard (A+) default: dense_trunk locked at int8_per_row + adjacent-tier experts
+    mid_budget_i8 = dense_i8 + (exp_3p0 + exp_3p5) // 2
+    alloc_i8, meta_i8 = build_aplus_allocation(items, mid_budget_i8)
+    assert meta_i8["allocated_quant_bytes"] <= mid_budget_i8
+    assert meta_i8["dense_profile"] == INT8_PER_ROW_RATE
+    for it in items:
+        if it.role == "dense_trunk":
+            assert alloc_i8[it.name] == INT8_PER_ROW_RATE, (
+                f"Updated A+ must preserve dense_trunk at int8_per_row, got {alloc_i8[it.name]}"
+            )
+    exp_rates_i8 = {alloc_i8[it.name] for it in items if it.role == "routed_expert"}
+    assert exp_rates_i8 <= {"rpq_3p0", "rpq_3p5"} and "rpq_3p5" in exp_rates_i8
+    down_upgraded_i8 = sum(1 for it in items if it.name.endswith("down_proj") and alloc_i8[it.name] == "rpq_3p5")
+    assert down_upgraded_i8 == 4, f"Expected all 4 down_proj upgraded first, got {down_upgraded_i8}"
+
+    # 1b. Pure-trellis A+ mode (dense_profile='rpq_4p0') still supported identically
+    mid_budget = dense_4p0 + (exp_3p0 + exp_3p5) // 2
+    alloc, meta = build_aplus_allocation(items, mid_budget, dense_profile="rpq_4p0")
     assert meta["allocated_quant_bytes"] <= mid_budget
     for it in items:
         if it.role == "dense_trunk":
-            assert alloc[it.name] == "rpq_4p0", f"A+ must lock dense at rpq_4p0, got {alloc[it.name]}"
+            assert alloc[it.name] == "rpq_4p0", f"Explicit rpq_4p0 A+ must lock dense at rpq_4p0, got {alloc[it.name]}"
     exp_rates_used = {alloc[it.name] for it in items if it.role == "routed_expert"}
     assert exp_rates_used <= {"rpq_3p0", "rpq_3p5"}, f"A+ violated adjacent-tier rule: {exp_rates_used}"
     assert "rpq_3p5" in exp_rates_used
-    # Verify down_proj upgraded before gate_up_proj
     down_upgraded = sum(1 for it in items if it.name.endswith("down_proj") and alloc[it.name] == "rpq_3p5")
     assert down_upgraded == 4, f"Expected all 4 down_proj upgraded first, got {down_upgraded}"
-    print(f"  PASS build_aplus_allocation | tiers={meta['adjacent_tiers']} | rates={meta['rate_counts']}")
+
+    # 1c. Dense-only boundary-layer int8_per_row preservation
+    dense_only = [TensorAllocationItem(f"model.layers.{li}.self_attn.q_proj", (128, 128), role="dense_trunk") for li in range(4)]
+    bnd_budget = (
+        dense_only[0].bytes_by_rate[INT8_PER_ROW_RATE] * 2
+        + dense_only[1].bytes_by_rate["rpq_3p0"] * 2
+    )
+    alloc_bnd, _ = build_aplus_allocation(dense_only, bnd_budget, protect_boundary_layers=True)
+    assert alloc_bnd["model.layers.0.self_attn.q_proj"] == INT8_PER_ROW_RATE
+    assert alloc_bnd["model.layers.3.self_attn.q_proj"] == INT8_PER_ROW_RATE
+    assert alloc_bnd["model.layers.1.self_attn.q_proj"] == "rpq_3p0"
+    print(f"  PASS build_aplus_allocation | i8_default={meta_i8['rate_counts']} | rpq4_opt={meta['rate_counts']} | boundary_i8 OK")
 
     # 2. Verify Routed-H LDLQ end-to-end on synthetic 3D MoE experts [E=4, N=128, K=128]
     try:
@@ -929,6 +957,220 @@ def test_12_sequential_xq_ptq_and_recipes() -> None:
     )
 
 
+def test_13_cli_subcommands_int8_and_resumable_sequential_xq() -> None:
+    print("[Test 13] Unified s4x-quant CLI (plan/verify/status), int8_per_row & Rolling X_q Resume (Dense + MoE)")
+    # 1. Pure-CPU CLI subcommands: plan + weight-only int8_modules + verify (zero PyTorch required)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src_model"
+        out = Path(tmp) / "out_model"
+        plan_p = Path(tmp) / "plan.json"
+        src.mkdir()
+
+        def _f32_rt(rows: int, cols: int, seed: int) -> RawTensor:
+            m = _gaussian_matrix(rows, cols, seed=seed)
+            flat = [v for row in m for v in row]
+            return RawTensor.from_f32_list(flat, (rows, cols))
+
+        tensors = {
+            "model.embed_tokens.weight": _f32_rt(64, 128, 10),
+            "model.layers.0.self_attn.q_proj.weight": _f32_rt(128, 128, 11),
+            "model.layers.0.mlp.experts.0.down_proj.weight": _f32_rt(128, 128, 12),
+            "model.layers.1.self_attn.q_proj.weight": _f32_rt(128, 128, 13),
+            "model.layers.1.mlp.experts.0.down_proj.weight": _f32_rt(128, 128, 14),
+            "model.norm.weight": RawTensor.from_f32_list([1.0] * 128, (128,)),
+        }
+        write_aligned_safetensors(tensors, src / "model.safetensors")
+        (src / "config.json").write_text(json.dumps({"model_type": "dummy_moe", "hidden_size": 128}) + "\n")
+
+        # s4x-quant plan (A+ default preserves dense_trunk at int8_per_row!)
+        rc = cli_main(["plan", "--model", str(src), "--target-size", "256KiB", "--strategy", "aplus", "--output", str(plan_p)])
+        assert rc == 0 and plan_p.is_file()
+        pdata = json.loads(plan_p.read_text(encoding="utf-8"))
+        assert pdata["allocation"]["model.layers.0.self_attn.q_proj"] == INT8_PER_ROW_RATE
+        assert pdata["allocation"]["model.layers.0.mlp.experts.0.down_proj"] in NORMATIVE_RATES
+
+        # s4x-quant quantize --mode weight-only --allocation-plan plan.json
+        rc = cli_main([
+            "quantize", "--mode", "weight-only",
+            "--model", str(src), "--output", str(out),
+            "--allocation-plan", str(plan_p),
+        ])
+        assert rc == 0
+        # s4x-quant verify
+        assert cli_main(["verify", str(out)]) == 0
+        man = json.loads((out / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man["layers"]["model.layers.0.self_attn.q_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man["layers"]["model.layers.0.mlp.experts.0.down_proj"]["profile"] in NORMATIVE_RATES
+        print("  PASS CPU CLI plan (A+ int8_per_row) -> quantize -> verify OK")
+
+    try:
+        import torch
+        import torch.nn as nn
+    except ImportError:
+        print("  SKIP Sequential X_q rolling resume test (torch not installed)")
+        return
+
+    from hf_sequential import quantize_hf_sequential_xq
+    from xq_checkpoint import DEFAULT_CKPT_SUBDIR, XQCheckpointManager
+
+    # 2. Synthetic Dense + MoE HuggingFace-style models: verify exact bit-identical resume & rolling X_q
+    class _DummyDenseBlock(nn.Module):
+        def __init__(self, d: int = 128) -> None:
+            super().__init__()
+            self.input_layernorm = nn.LayerNorm(d)
+            self.self_attn = nn.Module()
+            self.self_attn.q_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.up_proj = nn.Linear(d, d, bias=False)
+            self.mlp.down_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, hidden_states: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.input_layernorm(hidden_states)
+            h = hidden_states + self.self_attn.o_proj(torch.relu(self.self_attn.q_proj(h)))
+            h = h + self.mlp.down_proj(torch.nn.functional.silu(self.mlp.up_proj(h)))
+            return h
+
+    class _DummyDenseCausalLM(nn.Module):
+        def __init__(self, vocab: int = 64, d: int = 128, n_layers: int = 3) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed_tokens = nn.Embedding(vocab, d)
+            self.model.layers = nn.ModuleList([_DummyDenseBlock(d) for _ in range(n_layers)])
+            self.model.norm = nn.LayerNorm(d)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.model.embed_tokens(input_ids)
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    class _DummyMoEBlock(nn.Module):
+        def __init__(self, d: int = 128, n_experts: int = 2) -> None:
+            super().__init__()
+            self.self_attn = nn.Module()
+            self.self_attn.q_proj = nn.Linear(d, d, bias=False)
+            self.self_attn.o_proj = nn.Linear(d, d, bias=False)
+            self.mlp = nn.Module()
+            self.mlp.top_k = 1
+            self.mlp.gate = nn.Linear(d, n_experts, bias=False)
+            self.mlp.experts = nn.ModuleList([
+                nn.ModuleDict({
+                    "up_proj": nn.Linear(d, d, bias=False),
+                    "down_proj": nn.Linear(d, d, bias=False),
+                })
+                for _ in range(n_experts)
+            ])
+
+        def forward(self, hidden_states: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = hidden_states + self.self_attn.o_proj(torch.relu(self.self_attn.q_proj(hidden_states)))
+            logits = self.mlp.gate(h)
+            top = logits.argmax(dim=-1)
+            out = torch.zeros_like(h)
+            for ei, exp in enumerate(self.mlp.experts):
+                mask = (top == ei)
+                if mask.any():
+                    xe = h[mask]
+                    out[mask] = exp["down_proj"](torch.nn.functional.silu(exp["up_proj"](xe)))
+            return h + out
+
+    class _DummyMoECausalLM(nn.Module):
+        def __init__(self, vocab: int = 64, d: int = 128, n_layers: int = 2) -> None:
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed_tokens = nn.Embedding(vocab, d)
+            self.model.layers = nn.ModuleList([_DummyMoEBlock(d) for _ in range(n_layers)])
+            self.model.norm = nn.LayerNorm(d)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def forward(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+            h = self.model.embed_tokens(input_ids)
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        torch.manual_seed(20261230)
+        calib_ids = torch.randint(0, 64, (4, 32), dtype=torch.long)
+
+        # Build two identical Dense models: A runs uninterrupted, B pauses after L0 then resumes!
+        torch.manual_seed(999)
+        m_full = _DummyDenseCausalLM(vocab=64, d=128, n_layers=3)
+        torch.manual_seed(999)
+        m_pause = _DummyDenseCausalLM(vocab=64, d=128, n_layers=3)
+        torch.manual_seed(999)
+        m_resume = _DummyDenseCausalLM(vocab=64, d=128, n_layers=3)
+
+        out_full = Path(tmp) / "dense_full"
+        out_res = Path(tmp) / "dense_resumed"
+
+        res_full = quantize_hf_sequential_xq(
+            "dummy-dense", str(out_full),
+            model_obj=m_full, calib_ids=calib_ids,
+            profile="rpq_3p0", device="cpu", n_starts=1,
+            xq_dtype="fp32", keep_xq=False, quiet=True,
+        )
+        assert res_full["status"] == "completed"
+        assert not (out_full / DEFAULT_CKPT_SUBDIR).exists(), "Rolling X_q should be cleaned up on finish by default"
+
+        # Part 1: pause after layer 0
+        res_p = quantize_hf_sequential_xq(
+            "dummy-dense", str(out_res),
+            model_obj=m_pause, calib_ids=calib_ids,
+            profile="rpq_3p0", device="cpu", n_starts=1,
+            xq_dtype="fp32", stop_after_layer=0, quiet=True,
+        )
+        assert res_p["status"] == "paused" and res_p["next_layer_idx"] == 1
+        ckpt_files = list((out_res / DEFAULT_CKPT_SUBDIR).glob("xq_L*.pt"))
+        assert len(ckpt_files) == 1 and ckpt_files[0].name == "xq_L0001.pt", (
+            f"Rolling X_q must keep strictly 1 latest file, found {[p.name for p in ckpt_files]}"
+        )
+        assert cli_main(["status", str(out_res)]) == 0
+
+        # Part 2: resume from rolling X_q checkpoint with --keep-xq
+        res_r = quantize_hf_sequential_xq(
+            "dummy-dense", str(out_res),
+            model_obj=m_resume, calib_ids=calib_ids,
+            profile="rpq_3p0", device="cpu", n_starts=1,
+            xq_dtype="fp32", resume=True, keep_xq=True, quiet=True,
+        )
+        assert res_r["status"] == "completed"
+        assert (out_res / DEFAULT_CKPT_SUBDIR / "xq_L0003.pt").is_file(), "--keep-xq must retain final rolling X_q"
+
+        # Verify 0-bit identical final weights between uninterrupted and paused+resumed runs!
+        t_full, _ = read_safetensors_file(out_full / "model.safetensors")
+        t_res, _ = read_safetensors_file(out_res / "model.safetensors")
+        assert set(t_full.keys()) == set(t_res.keys())
+        for k in sorted(t_full.keys()):
+            assert t_full[k].data == t_res[k].data, f"Resumed tensor {k} differed from uninterrupted run!"
+        assert cli_main(["verify", str(out_res)]) == 0
+
+        # MoE test: verify updated S4X Standard (A+) preserves dense attention at int8_per_row & trellis on routed experts
+        torch.manual_seed(1234)
+        m_moe = _DummyMoECausalLM(vocab=64, d=128, n_layers=2)
+        out_moe = Path(tmp) / "moe_aplus"
+        res_moe = quantize_hf_sequential_xq(
+            "dummy-moe", str(out_moe),
+            model_obj=m_moe, calib_ids=calib_ids,
+            profile="rpq_3p0", dense_dtype="auto", device="cpu", n_starts=1,
+            xq_dtype="fp32", quiet=True,
+        )
+        assert res_moe["status"] == "completed"
+        assert res_moe["dense_dtype"] == INT8_PER_ROW_RATE
+        man_moe = json.loads((out_moe / "s4x_manifest.json").read_text(encoding="utf-8"))
+        assert man_moe["layers"]["model.layers.0.self_attn.q_proj"]["dtype"] == INT8_PER_ROW_RATE
+        assert man_moe["layers"]["model.layers.0.mlp.experts.0.down_proj"]["profile"] == "rpq_3p0"
+        t_moe, _ = read_safetensors_file(out_moe / "model.safetensors")
+        assert "model.layers.0.self_attn.q_proj.weight_i8" in t_moe
+        assert "model.layers.0.self_attn.q_proj.scale_f32" in t_moe
+        assert "model.layers.0.mlp.gate.weight" in t_moe  # Router kept verbatim
+        assert "model.layers.0.mlp.experts.0.down_proj.q_data" in t_moe
+        assert cli_main(["verify", str(out_moe)]) == 0
+
+        print("  PASS Dense Sequential X_q pause+resume (0-bit identical, rolling=1 file, --keep-xq OK) + MoE A+ int8_per_row OK")
+
+
 def main() -> int:
     print("=== S4X-RPQ v1.1 Quantizer & Exporter Verification Suite ===")
     test_1_table_parity()
@@ -943,7 +1185,8 @@ def main() -> int:
     test_10_preinvert_block64_and_cuda_bit_exact()
     test_11_aplus_allocator_and_routed_h_ldlq()
     test_12_sequential_xq_ptq_and_recipes()
-    print("=== ALL 12 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
+    test_13_cli_subcommands_int8_and_resumable_sequential_xq()
+    print("=== ALL 13 VERIFICATION SUITES PASSED (0-BIT MISMATCH, 256 B ALIGNED) ===")
     return 0
 
 

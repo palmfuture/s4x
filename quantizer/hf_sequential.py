@@ -1,0 +1,1833 @@
+#!/usr/bin/env python3
+# Copyright 2026 S4X-RPQ Authors
+# SPDX-License-Identifier: Apache-2.0
+"""
+Universal Layer-by-Layer Sequential X_q + Routed-H PTQ Engine for HuggingFace Models.
+
+Supports ANY standard HuggingFace Transformer architecture (Dense LLMs, MoE with 2D
+or packed 3D experts, VLMs, and Encoder/Decoder models) — including Llama, Qwen2/2.5/3/4,
+Mistral, Mixtral, DeepSeek, Gemma, Phi, OLMo, GPT-2, GPT-NeoX, OPT, and custom models:
+
+  1. Captures Layer 0 input activations (X_q) via an architecture-agnostic Catcher hook
+     (with optional INT8 per-row embedding quantization applied first so X_q reflects
+     real runtime embeddings).
+  2. Streams one transformer layer at a time onto the compute device:
+       - Pass 1: Accumulates streaming FP64 rotated Hessians H = (1/N) sum (X_q U)^T (X_q U)
+         plus MoE shared/per-expert routed Hessians with shrinkage blending (tau = 4*K).
+       - Quantize: Applies S4X Standard (A+) allocation — preserving critical tensors
+         (dense trunk / attention / shared experts / MTP / embeddings / lm_head) at
+         per-row symmetric INT8 (weight_i8 + scale_f32) when enabled, and quantizing
+         eligible layers/experts to S4X-RPQ v1.1 (rpq_2p5..rpq_4p0) with damped LDLQ.
+       - In-place dequantization: W_deq = V Q_rot U^T (or INT8 deq) replaces layer weights
+         before Pass 2.
+       - Pass 2: Propagates real quantized activations X_q to the next layer.
+  3. Always persists a crash-safe rolling X_q checkpoint (1 latest layer on disk) +
+     256 B-aligned per-layer staging shards with SHA-256 verification for instant --resume.
+  4. Exports final 256 B-aligned .safetensors shards, s4x_manifest.json, updated config.json,
+     quant summary JSON, and cleans up X_q checkpoints on completion unless --keep-xq is set.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+import gc
+import hashlib
+import inspect
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+import time
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+except ImportError:  # pragma: no cover
+    torch = None  # type: ignore
+    nn = None  # type: ignore
+    F = None  # type: ignore
+
+try:
+    from safetensors import safe_open  # type: ignore
+except ImportError:  # pragma: no cover
+    safe_open = None  # type: ignore
+
+try:
+    from .s4x_trellis_encoder import (
+        PROFILES,
+        STRIP_COLS,
+        STRIP_ROWS,
+        TwoSidedRHT,
+        get_profile,
+        quantize_linear_weight,
+    )
+    from .s4x_exporter import (
+        RawTensor,
+        build_layer_manifest_entry,
+        build_manifest,
+        quantize_per_row_symmetric_int8,
+        read_safetensors_file,
+        update_config_json,
+        verify_aligned_safetensors,
+        write_aligned_safetensors,
+        write_manifest,
+        write_sharded_aligned_safetensors,
+    )
+    from .auto_alloc import (
+        INT8_PER_ROW_RATE,
+        NORMATIVE_RATES,
+        TensorAllocationItem,
+        build_aplus_allocation,
+        build_simple_allocation,
+        classify_tensor_role,
+        load_allocation_plan,
+        parse_target_size,
+        validate_allocation_rate,
+    )
+    from .routed_hessian import (
+        blend_routed_expert_hessian,
+        build_damped_hinv_upper,
+        quantize_routed_experts_ldlq,
+        rotate_hessian_f64,
+    )
+    from .sequential_ptq import (
+        compute_damped_hinv_upper_f64,
+        dequantize_rotated_weight,
+    )
+    from .xq_checkpoint import (
+        DEFAULT_CKPT_SUBDIR,
+        XQCheckpointManager,
+        compute_config_fingerprint,
+        sha256_file,
+    )
+except ImportError:
+    from s4x_trellis_encoder import (  # type: ignore
+        PROFILES,
+        STRIP_COLS,
+        STRIP_ROWS,
+        TwoSidedRHT,
+        get_profile,
+        quantize_linear_weight,
+    )
+    from s4x_exporter import (  # type: ignore
+        RawTensor,
+        build_layer_manifest_entry,
+        build_manifest,
+        quantize_per_row_symmetric_int8,
+        read_safetensors_file,
+        update_config_json,
+        verify_aligned_safetensors,
+        write_aligned_safetensors,
+        write_manifest,
+        write_sharded_aligned_safetensors,
+    )
+    from auto_alloc import (  # type: ignore
+        INT8_PER_ROW_RATE,
+        NORMATIVE_RATES,
+        TensorAllocationItem,
+        build_aplus_allocation,
+        build_simple_allocation,
+        classify_tensor_role,
+        load_allocation_plan,
+        parse_target_size,
+        validate_allocation_rate,
+    )
+    from routed_hessian import (  # type: ignore
+        blend_routed_expert_hessian,
+        build_damped_hinv_upper,
+        quantize_routed_experts_ldlq,
+        rotate_hessian_f64,
+    )
+    from sequential_ptq import (  # type: ignore
+        compute_damped_hinv_upper_f64,
+        dequantize_rotated_weight,
+    )
+    from xq_checkpoint import (  # type: ignore
+        DEFAULT_CKPT_SUBDIR,
+        XQCheckpointManager,
+        compute_config_fingerprint,
+        sha256_file,
+    )
+
+
+EMBED_PATTERNS = (
+    "embed_tokens",
+    "word_embeddings",
+    "wte",
+    "embed_in",
+    "embed_out",
+    "lm_head",
+    "per_layer_model_projection",
+    "embed_tokens_per_layer",
+)
+
+NORM_PATTERNS = (
+    "layernorm",
+    "layer_norm",
+    "rmsnorm",
+    "rms_norm",
+    "input_layernorm",
+    "post_attention_layernorm",
+    "pre_feedforward_layernorm",
+    "post_feedforward_layernorm",
+    "q_norm",
+    "k_norm",
+    "ln_f",
+    "ln_1",
+    "ln_2",
+    "norm",
+)
+
+ROUTER_LEAF_NAMES = ("gate", "router", "router_gate", "moe_gate")
+
+AUX_CONFIG_FILES = (
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+    "chat_template.jinja",
+    "preprocessor_config.json",
+    "processor_config.json",
+    "LICENSE",
+    "USAGE_POLICY.md",
+)
+
+CANDIDATE_LAYERS_PATHS = (
+    "model.layers",
+    "model.language_model.layers",
+    "language_model.model.layers",
+    "language_model.layers",
+    "transformer.h",
+    "gpt_neox.layers",
+    "model.decoder.layers",
+    "decoder.layers",
+    "encoder.layers",
+    "model.encoder.layers",
+    "layers",
+)
+
+_SYNTHETIC_CORPUS = [
+    (
+        "The S4X-RPQ vector trellis quantizer applies a deterministic two-sided Randomized "
+        "Hadamard Transform before encoding 16x64 weight strips with zero SFU instructions. "
+        "Layer-by-layer Sequential X_q propagation ensures downstream Hessians match the true "
+        "quantized activation distribution across dense attention and routed MoE experts."
+    ),
+    (
+        "def solve_ldlq(H_rot, W_rot, damp=0.05):\n"
+        "    # Compute upper-triangular Cholesky inverse factor in FP64 for numerical stability\n"
+        "    diag_mean = H_rot.diagonal().mean().clamp(min=1e-6)\n"
+        "    L = torch.linalg.cholesky(H_rot + damp * diag_mean * torch.eye(H_rot.shape[0]))\n"
+        "    return torch.linalg.cholesky(torch.cholesky_inverse(L), upper=True)\n"
+    ),
+    (
+        "In distributed inference across heterogeneous accelerators, memory bandwidth dominates "
+        "single-token decode latency while tensor-core throughput governs long-context prefill. "
+        "Preserving critical dense projections and embeddings in per-row symmetric INT8 bounds "
+        "KL divergence while sub-4-bit routed experts cut checkpoint footprint by over 5x."
+    ),
+    (
+        "การควอนไทซ์โมเดลภาษาขนาดใหญ่แบบส่งต่อค่าสัญญาณจริงทีละชั้น (Sequential X_q) "
+        "ช่วยลดความคลาดเคลื่อนสะสมและทำให้สามารถหยุดแล้วเริ่มต่อได้ทันทีโดยไม่ต้องคำนวณชั้นเดิมซ้ำ "
+        "รองรับทั้งโมเดลแบบ Dense และ Mixture-of-Experts บนการ์ดจอหลายสถาปัตยกรรม"
+    ),
+]
+
+
+def _require_torch() -> None:
+    if torch is None or nn is None:
+        raise RuntimeError(
+            "Sequential X_q PTQ mode requires PyTorch (`pip install torch transformers safetensors`)."
+        )
+
+
+def _is_embed_name(name: str) -> bool:
+    prefix = name[:-7] if name.endswith(".weight") else name
+    parts = prefix.split(".")
+    return any(
+        p in EMBED_PATTERNS or any(pat in p for pat in ("embed_tokens", "lm_head", "word_embeddings"))
+        for p in parts
+    )
+
+
+def _is_norm_name(name: str) -> bool:
+    low = name.lower()
+    base = low.rsplit(".", 1)[0] if low.endswith((".weight", ".bias")) else low
+    parts = base.split(".")
+    return any(p in NORM_PATTERNS or p.endswith("_norm") or p.endswith("layernorm") for p in parts)
+
+
+def _is_router_module(full_name: str, shape: Tuple[int, ...]) -> bool:
+    """Detect MoE router/gate linear projections (keep verbatim in FP16/BF16)."""
+    parts = full_name.lower().split(".")
+    leaf = parts[-1]
+    if leaf in ROUTER_LEAF_NAMES:
+        # Router maps hidden_size -> num_experts (typically N <= 512 and parent is mlp/moe/ffn)
+        parent_str = ".".join(parts[:-1])
+        if any(tok in parent_str for tok in ("moe", "mlp", "ffn", "block_sparse", "feed_forward")):
+            if len(shape) == 2 and shape[0] <= 1024:
+                return True
+    return False
+
+
+def _is_vision_linear_name(name: str) -> bool:
+    if not name.endswith(".weight"):
+        return False
+    low = name.lower()
+    if not any(tok in low for tok in ("vision_tower", "vision_model", "visual.", "multi_modal_projector", "vision_encoder")):
+        return False
+    if _is_embed_name(name) or _is_norm_name(name):
+        return False
+    if any(tok in low for tok in ("patch_embed", "position_embedding", "pos_embed", "class_embedding", "cls_token")):
+        return False
+    return True
+
+
+def _compute_damped_hinv_upper(
+    h_rot: Any,
+    damp_pct: float = 0.05,
+    cholesky_precision: str = "fp64",
+) -> Tuple[Any, Any, bool]:
+    """
+    Compute upper-triangular Cholesky inverse factor ``Hinv_u_f32`` with optional FP32 fast path
+    (automatic FP64 fallback on singularity) for Blackwell / consumer GPUs with low FP64 throughput.
+    Returns ``(Hinv_u_f32, dead_cols, fell_back_to_fp64)``.
+    """
+    if cholesky_precision == "fp32":
+        H32 = 0.5 * (h_rot.to(torch.float32) + h_rot.to(torch.float32).t())
+        diag = torch.diagonal(H32)
+        dead = diag <= 0.0
+        if bool(dead.any()):
+            H32 = H32.clone()
+            H32[dead, dead] = 1.0
+        mean_diag = float(torch.diagonal(H32).mean().clamp(min=1e-6).item())
+        damp = max(float(damp_pct), 1e-4)
+        for mult in (1.0, 4.0, 16.0):
+            H_d = H32.clone()
+            H_d.diagonal().add_(damp * mult * mean_diag)
+            try:
+                L = torch.linalg.cholesky(H_d)
+                H_inv = torch.cholesky_inverse(L)
+                Hinv_u = torch.linalg.cholesky(H_inv, upper=True).to(torch.float32).contiguous()
+                if torch.isfinite(Hinv_u).all():
+                    return Hinv_u, dead.contiguous(), False
+            except Exception:
+                continue
+        # Automatic FP64 fallback if FP32 Cholesky failed or hit non-finite values
+        Hinv_u, dead = compute_damped_hinv_upper_f64(h_rot, damp_pct=damp_pct)
+        return Hinv_u, dead, True
+    Hinv_u, dead = compute_damped_hinv_upper_f64(h_rot, damp_pct=damp_pct)
+    return Hinv_u, dead, False
+
+
+def _matches_any_pattern(name: str, patterns: Sequence[str]) -> bool:
+    return any(p and (p in name) for p in patterns)
+
+
+def _is_trellis_shape_eligible(shape: Tuple[int, ...], apply_rht: bool) -> bool:
+    if len(shape) not in (2, 3):
+        return False
+    n, k = int(shape[-2]), int(shape[-1])
+    if n % STRIP_ROWS != 0 or k % STRIP_COLS != 0:
+        return False
+    if apply_rht and (n % 64 != 0 or k % 64 != 0):
+        return False
+    return True
+
+
+def _get_attr_by_path(root: Any, dotted_path: str) -> Optional[Any]:
+    cur = root
+    for part in dotted_path.split("."):
+        if not hasattr(cur, part):
+            return None
+        cur = getattr(cur, part)
+    return cur
+
+
+def find_transformer_layers(
+    model: Any,
+    layers_path: Optional[str] = None,
+) -> Tuple[str, Any]:
+    """
+    Auto-discover the primary transformer block ``nn.ModuleList`` in any HuggingFace model.
+    Returns ``(dotted_prefix, module_list)``.
+    """
+    _require_torch()
+    if layers_path:
+        mod = _get_attr_by_path(model, layers_path)
+        if mod is None or not isinstance(mod, nn.ModuleList) or len(mod) == 0:
+            raise ValueError(f"--layers-path {layers_path!r} did not resolve to a non-empty nn.ModuleList")
+        return layers_path, mod
+
+    for cand in CANDIDATE_LAYERS_PATHS:
+        mod = _get_attr_by_path(model, cand)
+        if isinstance(mod, nn.ModuleList) and len(mod) > 0:
+            return cand, mod
+
+    # Fallback: largest nn.ModuleList whose children contain at least one nn.Linear
+    best: Optional[Tuple[int, str, Any]] = None
+    for name, mod in model.named_modules():
+        if isinstance(mod, nn.ModuleList) and len(mod) > 0:
+            has_lin = any(isinstance(sub, nn.Linear) for sub in mod[0].modules())
+            if has_lin and (best is None or len(mod) > best[0]):
+                best = (len(mod), name, mod)
+    if best is not None:
+        return best[1], best[2]
+    raise RuntimeError(
+        "Could not locate transformer layer ModuleList automatically. "
+        "Pass --layers-path (e.g. --layers-path model.layers)."
+    )
+
+
+def _move_to_device(obj: Any, device: Any) -> Any:
+    if torch.is_tensor(obj):
+        return obj.to(device)
+    if isinstance(obj, tuple):
+        return tuple(_move_to_device(x, device) for x in obj)
+    if isinstance(obj, list):
+        return [_move_to_device(x, device) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _move_to_device(v, device) for k, v in obj.items()}
+    return obj
+
+
+def _extract_hidden(layer_out: Any) -> Any:
+    if isinstance(layer_out, (tuple, list)):
+        return layer_out[0]
+    return layer_out
+
+
+def _filter_layer_kwargs(layer: Any, raw_kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+    """Filter captured kwargs to those accepted by ``layer.forward`` and disable KV caching."""
+    try:
+        sig = inspect.signature(layer.forward)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_var_kw = True
+
+    out: Dict[str, Any] = {}
+    for k, v in raw_kwargs.items():
+        if k in ("past_key_value", "past_key_values", "use_cache", "output_attentions", "output_hidden_states"):
+            continue
+        if has_var_kw or k in params:
+            out[k] = v
+    if "use_cache" in params:
+        out["use_cache"] = False
+    return out
+
+
+def _rht_in(x: Any, rht: TwoSidedRHT) -> Any:
+    K = int(x.shape[-1])
+    bs = rht._select_block_size(K)
+    U = rht._get_torch_mat("u128" if bs == 128 else "u64", x.device)
+    return (x.reshape(-1, bs) @ U).reshape_as(x)
+
+
+def _dequant_3d_rotated(q_s8_3d: Any, s_row_eff_2d: Any, rht: TwoSidedRHT, device: Any) -> Any:
+    """Invert two-sided RHT for a 3D expert tensor: W_deq[e] = V (q_s8[e] * s_row_eff[e]) U^T."""
+    E, N, K = int(q_s8_3d.shape[0]), int(q_s8_3d.shape[1]), int(q_s8_3d.shape[2])
+    bs_in = rht._select_block_size(K)
+    bs_out = rht._select_block_size(N)
+    U_t = rht._get_torch_mat("u128" if bs_in == 128 else "u64", device).t().contiguous()
+    V_t = rht._get_torch_mat("v128" if bs_out == 128 else "v64", device).t().contiguous()
+
+    out = torch.empty((E, N, K), device="cpu", dtype=torch.float32)
+    for e in range(E):
+        qr = q_s8_3d[e].to(device=device, dtype=torch.float32) * s_row_eff_2d[e].to(device=device).unsqueeze(-1)
+        # V @ Q_rot @ U^T
+        tmp = (qr.t().contiguous().reshape(-1, bs_out) @ V_t).reshape(K, N).t().contiguous()
+        w_deq = (tmp.reshape(-1, bs_in) @ U_t).reshape(N, K)
+        out[e] = w_deq.cpu()
+    return out
+
+
+def _release_mem(device: Any) -> None:
+    gc.collect()
+    if torch is not None and torch.cuda.is_available():
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+# ==============================================================================
+# 1. Calibration Token Builder
+# ==============================================================================
+
+def _extract_texts_from_json(path: Path) -> List[str]:
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if path.suffix.lower() == ".jsonl":
+        docs: List[str] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, str):
+                docs.append(obj)
+            elif isinstance(obj, dict):
+                for key in ("text", "content", "prompt", "input"):
+                    if key in obj and isinstance(obj[key], str):
+                        docs.append(obj[key])
+                        break
+        return docs
+    obj = json.loads(text)
+    if isinstance(obj, list):
+        out: List[str] = []
+        for it in obj:
+            if isinstance(it, str):
+                out.append(it)
+            elif isinstance(it, dict):
+                for key in ("text", "content", "prompt", "input"):
+                    if key in it and isinstance(it[key], str):
+                        out.append(it[key])
+                        break
+        return out
+    if isinstance(obj, dict):
+        for key in ("texts", "samples", "data"):
+            if key in obj and isinstance(obj[key], list):
+                return [str(x) for x in obj[key]]
+    raise ValueError(f"Unsupported JSON calibration format in {path}")
+
+
+def _pack_texts_to_tokens(
+    texts: Iterable[str],
+    tokenizer: Any,
+    n_seqs: int,
+    seq_len: int,
+) -> Any:
+    needed = n_seqs * seq_len
+    buf: List[int] = []
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    for doc in texts:
+        if not doc or not doc.strip():
+            continue
+        ids = tokenizer.encode(doc, add_special_tokens=False)
+        if not ids:
+            continue
+        buf.extend(ids)
+        if eos_id is not None:
+            buf.append(int(eos_id))
+        if len(buf) >= needed:
+            break
+    if not buf:
+        raise ValueError("Calibration data produced 0 tokens")
+    # Repeat deterministically if a small local file had fewer tokens than n_seqs * seq_len
+    if len(buf) < needed:
+        reps = (needed + len(buf) - 1) // len(buf)
+        buf = (buf * reps)[:needed]
+    else:
+        buf = buf[:needed]
+    return torch.tensor(buf, dtype=torch.long).view(n_seqs, seq_len).contiguous()
+
+
+def build_calibration_tokens(
+    model_dir_or_id: str,
+    calib_data: Optional[str] = "wikitext",
+    n_seqs: int = 128,
+    seq_len: int = 2048,
+    seed: int = 42,
+    vocab_size_fallback: Optional[int] = None,
+    trust_remote_code: bool = False,
+) -> Tuple[Any, str]:
+    """
+    Build calibration input_ids ``LongTensor[n_seqs, seq_len]`` and its SHA-256 digest.
+
+    Supported ``calib_data`` values:
+      - ``"synthetic"``: deterministic built-in multilingual/code corpus (works offline)
+      - ``"wikitext"``: shortcut for ``wikitext:wikitext-2-raw-v1:train``
+      - Path to ``.pt`` (pre-tokenized LongTensor), ``.txt``, ``.json``, or ``.jsonl``
+      - HF dataset spec ``dataset_name[:config[:split]]`` (streamed via ``datasets``)
+    """
+    _require_torch()
+    spec = (calib_data or "wikitext").strip()
+
+    # 1. Direct pre-tokenized .pt file
+    p = Path(spec)
+    if p.exists() and p.is_file() and p.suffix.lower() == ".pt":
+        raw = torch.load(str(p), map_location="cpu", weights_only=False)
+        if isinstance(raw, dict):
+            raw = raw.get("input_ids", raw.get("tokens", next(iter(raw.values()))))
+        ids = raw.to(dtype=torch.long).contiguous()
+        if ids.dim() == 1:
+            needed = n_seqs * seq_len
+            if ids.numel() < needed:
+                reps = (needed + ids.numel() - 1) // ids.numel()
+                ids = ids.repeat(reps)[:needed]
+            else:
+                ids = ids[:needed]
+            ids = ids.view(n_seqs, seq_len)
+        else:
+            ids = ids[:n_seqs, :seq_len].contiguous()
+        digest = hashlib.sha256(ids.numpy().tobytes()).hexdigest()
+        return ids, digest
+
+    # Load tokenizer when available
+    tokenizer = None
+    try:
+        from transformers import AutoTokenizer  # type: ignore
+
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_dir_or_id, trust_remote_code=trust_remote_code
+        )
+    except Exception:
+        tokenizer = None
+
+    if spec.lower() == "synthetic":
+        ids = None
+        if tokenizer is not None:
+            try:
+                ids = _pack_texts_to_tokens(_SYNTHETIC_CORPUS, tokenizer, n_seqs=n_seqs, seq_len=seq_len)
+            except ValueError:
+                ids = None
+        if ids is None:
+            vsz = max(32, int(vocab_size_fallback or 1024))
+            gen = torch.Generator().manual_seed(int(seed))
+            ids = torch.randint(1, vsz, (n_seqs, seq_len), generator=gen, dtype=torch.long)
+        digest = hashlib.sha256(ids.numpy().tobytes()).hexdigest()
+        return ids, digest
+
+    if tokenizer is None:
+        raise RuntimeError(
+            f"AutoTokenizer could not be loaded for {model_dir_or_id!r}. "
+            "Pass a pre-tokenized .pt file or --calib-data synthetic."
+        )
+
+    if p.exists() and p.is_file():
+        if p.suffix.lower() in (".json", ".jsonl"):
+            texts = _extract_texts_from_json(p)
+        else:
+            texts = [p.read_text(encoding="utf-8")]
+        ids = _pack_texts_to_tokens(texts, tokenizer, n_seqs=n_seqs, seq_len=seq_len)
+        digest = hashlib.sha256(ids.numpy().tobytes()).hexdigest()
+        return ids, digest
+
+    # HuggingFace datasets streaming spec: "name[:config[:split]]"
+    if spec.lower() == "wikitext":
+        ds_name, ds_cfg, ds_split = "wikitext", "wikitext-2-raw-v1", "train"
+    else:
+        parts = spec.split(":")
+        ds_name = parts[0]
+        ds_cfg = parts[1] if len(parts) > 1 and parts[1] else None
+        ds_split = parts[2] if len(parts) > 2 and parts[2] else "train"
+
+    try:
+        from datasets import load_dataset  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Loading HF dataset {spec!r} requires `pip install datasets`. "
+            "Alternatively pass a local .txt/.jsonl/.pt file or --calib-data synthetic."
+        ) from exc
+
+    ds = load_dataset(ds_name, ds_cfg, split=ds_split, streaming=True)
+
+    def _text_iter() -> Iterable[str]:
+        for row in ds:
+            if isinstance(row, dict):
+                for key in ("text", "content", "prompt", "code"):
+                    val = row.get(key)
+                    if isinstance(val, str) and val.strip():
+                        yield val
+                        break
+
+    ids = _pack_texts_to_tokens(_text_iter(), tokenizer, n_seqs=n_seqs, seq_len=seq_len)
+    digest = hashlib.sha256(ids.numpy().tobytes()).hexdigest()
+    return ids, digest
+
+
+# ==============================================================================
+# 2. Layer-0 X_q Catcher & Per-Layer Discovery
+# ==============================================================================
+
+class _CatcherStop(Exception):
+    pass
+
+
+def _capture_layer0_xq(
+    model: Any,
+    layers: Any,
+    calib_ids: Any,
+    calib_batch_size: int,
+    device: Any,
+    xq_dtype: Any,
+) -> Tuple[List[Any], List[Dict[str, Any]]]:
+    """
+    Run only embeddings + Layer-0 input hook to capture initial X_q activations and
+    exact per-batch kwargs (position_embeddings, attention_mask, position_ids, etc.).
+    """
+    orig_layer0 = layers[0]
+    captured_h: List[Any] = []
+    captured_kw: List[Dict[str, Any]] = []
+
+    class _Layer0Catcher(nn.Module):
+        def __init__(self, wrapped: Any) -> None:
+            super().__init__()
+            self._wrapped = wrapped
+            # Preserve attributes that outer HF model code inspects (e.g. attention_type)
+            for attr in ("attention_type", "layer_idx", "layer_type"):
+                if hasattr(wrapped, attr):
+                    setattr(self, attr, getattr(wrapped, attr))
+
+        def forward(self, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
+            captured_h.append(hidden_states.detach().to(device="cpu", dtype=xq_dtype).contiguous())
+            kw_cpu: Dict[str, Any] = {}
+            for k, v in kwargs.items():
+                if k in ("past_key_value", "past_key_values", "use_cache", "output_attentions", "output_hidden_states"):
+                    continue
+                kw_cpu[k] = _move_to_device(v, "cpu")
+            captured_kw.append(kw_cpu)
+            raise _CatcherStop()
+
+    # Move non-layer front modules (embeddings / rotary_emb) to device temporarily if small,
+    # or run embedding lookup on CPU for minimal peak VRAM on giant models.
+    embed_dev = torch.device("cpu")
+    layers[0] = _Layer0Catcher(orig_layer0)
+    try:
+        n_seqs = int(calib_ids.shape[0])
+        bs = max(1, int(calib_batch_size))
+        with torch.no_grad():
+            for s0 in range(0, n_seqs, bs):
+                batch = calib_ids[s0 : min(s0 + bs, n_seqs)].to(embed_dev)
+                try:
+                    model(input_ids=batch, use_cache=False)
+                except _CatcherStop:
+                    pass
+    finally:
+        layers[0] = orig_layer0
+
+    if not captured_h:
+        raise RuntimeError("Layer-0 Catcher failed to capture any hidden_states during forward pass.")
+    return captured_h, captured_kw
+
+
+def _discover_quantizable_layer_targets(
+    layer: Any,
+    layer_prefix: str,
+    apply_rht: bool,
+    skip_patterns: Sequence[str],
+) -> Tuple[List[Tuple[str, str, Any]], List[Tuple[str, str, Any, str]]]:
+    """
+    Discover quantizable targets inside one transformer layer:
+      - 2D nn.Linear modules: ``[(rel_name, full_name, module), ...]``
+      - 3D packed MoE expert parameters ``[E, N, K]``: ``[(rel_param_name, full_param_name, parent_mod, param_attr), ...]``
+    """
+    lin_2d: List[Tuple[str, str, Any]] = []
+    exp_3d: List[Tuple[str, str, Any, str]] = []
+
+    for rel_name, mod in layer.named_modules():
+        if not rel_name:
+            continue
+        full_name = f"{layer_prefix}.{rel_name}"
+        if _matches_any_pattern(full_name, skip_patterns) or _is_norm_name(full_name) or _is_embed_name(full_name):
+            continue
+
+        if isinstance(mod, nn.Linear):
+            shape = tuple(int(d) for d in mod.weight.shape)
+            if _is_router_module(full_name, shape):
+                continue
+            if _is_trellis_shape_eligible(shape, apply_rht=apply_rht):
+                lin_2d.append((rel_name, full_name, mod))
+            continue
+
+        # Check direct 3D parameters on non-Linear modules (packed MoE experts [E, N, K])
+        for pname, param in mod.named_parameters(recurse=False):
+            if param.dim() == 3:
+                full_p = f"{full_name}.{pname}"
+                rel_p = f"{rel_name}.{pname}"
+                if _matches_any_pattern(full_p, skip_patterns):
+                    continue
+                shape = tuple(int(d) for d in param.shape)
+                if _is_trellis_shape_eligible(shape, apply_rht=apply_rht):
+                    exp_3d.append((rel_p, full_p, mod, pname))
+
+    return lin_2d, exp_3d
+
+
+def _find_moe_block_modules(layer: Any) -> List[Tuple[str, Any]]:
+    """Find MoE container submodules (containing experts + router) for shared Hessian capture."""
+    moe_mods: List[Tuple[str, Any]] = []
+    for rel_name, mod in layer.named_modules():
+        if not rel_name:
+            continue
+        has_experts = hasattr(mod, "experts")
+        has_gate = hasattr(mod, "gate") or hasattr(mod, "router")
+        if has_experts and has_gate:
+            moe_mods.append((rel_name, mod))
+    return moe_mods
+
+
+def _resolve_model_allocation(
+    model: Any,
+    layers_prefix: str,
+    layers: Any,
+    *,
+    profile: str,
+    dense_dtype: str,
+    apply_rht: bool,
+    skip_patterns: Sequence[str],
+    int8_patterns: Sequence[str],
+    target_size: Optional[str],
+    allocation_plan: Optional[str],
+    alloc_strategy: str,
+    protect_boundary_layers: bool,
+    embed_dtype: str,
+) -> Tuple[Dict[str, str], Optional[Dict[str, Any]], bool]:
+    """
+    Build per-tensor rate map (mapping canonical tensor prefix -> rate in
+    ``{rpq_2p5, rpq_3p0, rpq_3p5, rpq_4p0, int8_per_row}``).
+    Returns ``(per_tensor_rates, alloc_meta, has_moe_experts)``.
+    """
+    items: List[TensorAllocationItem] = []
+    has_moe = False
+    num_layers = len(layers)
+
+    for lid in range(num_layers):
+        lpref = f"{layers_prefix}.{lid}"
+        lin_2d, exp_3d = _discover_quantizable_layer_targets(
+            layers[lid], lpref, apply_rht=apply_rht, skip_patterns=skip_patterns
+        )
+        for _, full_name, mod in lin_2d:
+            shape = tuple(int(d) for d in mod.weight.shape)
+            role = classify_tensor_role(full_name)
+            if role == "routed_expert":
+                has_moe = True
+            locked = INT8_PER_ROW_RATE if _matches_any_pattern(full_name, int8_patterns) else None
+            items.append(TensorAllocationItem(name=full_name, shape=shape, role=role, layer_idx=lid, locked_profile=locked))
+        for _, full_p, mod, pname in exp_3d:
+            shape = tuple(int(d) for d in getattr(mod, pname).shape)
+            has_moe = True
+            locked = INT8_PER_ROW_RATE if _matches_any_pattern(full_p, int8_patterns) else None
+            items.append(TensorAllocationItem(name=full_p, shape=shape, role="routed_expert", layer_idx=lid, locked_profile=locked))
+
+    if allocation_plan is not None:
+        rates, meta = load_allocation_plan(allocation_plan)
+        for it in items:
+            if it.locked_profile is not None:
+                rates[it.name] = it.locked_profile
+        return rates, meta, has_moe
+
+    if target_size is not None:
+        target_bytes = parse_target_size(target_size)
+        # Estimate fixed bytes (embeddings, lm_head, norms, biases, routers)
+        quant_names = {it.name for it in items}
+        fixed_bytes = 0
+        for pname, param in model.named_parameters():
+            pref = pname[:-7] if pname.endswith(".weight") else pname
+            if pref in quant_names or pname in quant_names:
+                continue
+            if _is_embed_name(pname) and embed_dtype == "int8_per_row" and param.dim() == 2:
+                fixed_bytes += int(param.shape[0]) * int(param.shape[1]) + int(param.shape[0]) * 4
+            else:
+                fixed_bytes += int(param.numel() * param.element_size())
+
+        quant_budget = max(0, target_bytes - fixed_bytes)
+        eff_dense = INT8_PER_ROW_RATE if dense_dtype == "auto" else dense_dtype
+        if alloc_strategy == "simple":
+            rates, meta = build_simple_allocation(
+                items,
+                quant_budget,
+                dense_profile=("rpq_4p0" if eff_dense == INT8_PER_ROW_RATE else eff_dense),
+            )
+        else:
+            rates, meta = build_aplus_allocation(
+                items,
+                quant_budget,
+                dense_profile=eff_dense,
+                protect_boundary_layers=protect_boundary_layers,
+            )
+        meta["target_total_bytes"] = int(target_bytes)
+        meta["fixed_non_quant_bytes"] = int(fixed_bytes)
+        return rates, meta, has_moe
+
+    # Fixed profile mode (with S4X Standard A+ critical tensor preservation!)
+    rates = {}
+    for it in items:
+        if it.locked_profile is not None:
+            rates[it.name] = it.locked_profile
+        elif has_moe and it.role != "routed_expert":
+            # S4X Standard A+ (updated): protect MoE dense trunk / attention / shared_expert / MTP
+            if dense_dtype in ("auto", INT8_PER_ROW_RATE):
+                rates[it.name] = INT8_PER_ROW_RATE
+            elif dense_dtype == "profile":
+                rates[it.name] = profile
+            else:
+                rates[it.name] = validate_allocation_rate(dense_dtype)
+        elif (
+            not has_moe
+            and protect_boundary_layers
+            and num_layers >= 3
+            and it.layer_idx in (0, num_layers - 1)
+        ):
+            rates[it.name] = INT8_PER_ROW_RATE
+        else:
+            rates[it.name] = profile
+
+    rate_counts: Dict[str, int] = {}
+    for r in rates.values():
+        rate_counts[r] = rate_counts.get(r, 0) + 1
+    meta = {
+        "strategy": "aplus_fixed_profile" if (has_moe and dense_dtype in ("auto", INT8_PER_ROW_RATE)) else "fixed_profile",
+        "default_profile": profile,
+        "dense_dtype": (INT8_PER_ROW_RATE if (has_moe and dense_dtype == "auto") else dense_dtype),
+        "protect_boundary_layers": bool(protect_boundary_layers),
+        "rate_counts": rate_counts,
+    }
+    return rates, meta, has_moe
+
+
+def _run_pre_export_0bit_spot_check(
+    q_data_u8: Any,
+    q_s8: Any,
+    profile_name: str,
+) -> Optional[bool]:
+    """Verify exact 0-bit parity against reference/s4x_ref_decoder_v1p1.py when available."""
+    ref_dir = Path(__file__).resolve().parent.parent / "reference"
+    if not (ref_dir / "s4x_ref_decoder_v1p1.py").is_file():
+        return None
+    if str(ref_dir) not in sys.path:
+        sys.path.insert(0, str(ref_dir))
+    import s4x_ref_decoder_v1p1 as ref_dec  # type: ignore
+
+    ref_prof = ref_dec.PROFILES_V1P1[profile_name]
+    ref_tbl = ref_dec.build_s8_table(ref_prof.n_bins)
+
+    if q_data_u8.dim() == 4:
+        strip_b = q_data_u8[0, 0, 0].detach().cpu().numpy().tobytes()
+        exp = q_s8[0, :STRIP_ROWS, :STRIP_COLS].detach().cpu().reshape(-1).tolist()
+    else:
+        strip_b = q_data_u8[0, 0].detach().cpu().numpy().tobytes()
+        exp = q_s8[:STRIP_ROWS, :STRIP_COLS].detach().cpu().reshape(-1).tolist()
+    dec = ref_dec.decode_strip_v1p1_s8(strip_b, ref_prof, ref_tbl)
+    if dec != exp:
+        raise AssertionError(
+            f"Pre-Export 0-Bit Gate FAILED on profile={profile_name}! "
+            "Refusing to export corrupted strips."
+        )
+    return True
+
+
+# ==============================================================================
+# 3. Main General-Purpose Sequential X_q + Routed-H Quantization Pipeline
+# ==============================================================================
+
+def quantize_hf_sequential_xq(
+    model_arg: str,
+    output_dir: str,
+    *,
+    model_obj: Optional[Any] = None,
+    calib_ids: Optional[Any] = None,
+    profile: str = "rpq_3p0",
+    dense_dtype: str = "auto",
+    act_mode: str = "a8_b128",
+    embed_dtype: str = "int8_per_row",
+    vision_dtype: str = "keep",
+    device: str = "auto",
+    n_starts: int = 2,
+    calibrate_unit: bool = False,
+    apply_rht: bool = True,
+    ddfse_taps: int = 0,
+    dense_damp: float = 0.05,
+    expert_damp: float = 0.3,
+    fallback_damp: float = 1.0,
+    cholesky_precision: str = "fp64",
+    chunk_experts: int = 32,
+    calib_data: Optional[str] = "wikitext",
+    n_seqs: int = 128,
+    seq_len: int = 2048,
+    calib_batch_size: int = 1,
+    xq_dtype: str = "bf16",
+    xq_dir: Optional[str] = None,
+    resume: bool = True,
+    force_resume: bool = False,
+    keep_xq: bool = False,
+    keep_all_xq: bool = False,
+    max_shard_gb: float = 4.5,
+    skip_modules: Optional[Sequence[str]] = None,
+    int8_modules: Optional[Sequence[str]] = None,
+    protect_boundary_layers: bool = False,
+    target_size: Optional[str] = None,
+    allocation_plan: Optional[str] = None,
+    alloc_strategy: str = "aplus",
+    layers_path: Optional[str] = None,
+    torch_dtype: str = "auto",
+    trust_remote_code: bool = False,
+    push_to_hub: Optional[str] = None,
+    private_hub: bool = False,
+    hf_token: Optional[str] = None,
+    stop_after_layer: Optional[int] = None,
+    quiet: bool = False,
+) -> Dict[str, Any]:
+    """
+    Quantize any HuggingFace Transformer (Dense or MoE) layer-by-layer using Sequential X_q
+    propagation, Routed-H LDLQ, S4X Standard (A+) int8_per_row critical-weight preservation,
+    and always-on rolling X_q checkpointing for instant crash recovery / resume.
+    """
+    _require_torch()
+    t_start = time.perf_counter()
+
+    def _log(msg: str) -> None:
+        if not quiet:
+            print(msg, flush=True)
+
+    prof = get_profile(profile)
+    if device == "auto":
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        dev = torch.device(device)
+        if dev.type == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError(f"Requested --device {device}, but CUDA PyTorch is not available")
+
+    xq_dt_map = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
+    if xq_dtype not in xq_dt_map:
+        raise ValueError(f"Unsupported --xq-dtype {xq_dtype!r}; choose from bf16, fp16, fp32")
+    xq_torch_dtype = xq_dt_map[xq_dtype]
+
+    out_path = Path(output_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    ckpt_dir = Path(xq_dir) if xq_dir else (out_path / DEFAULT_CKPT_SUBDIR)
+    staging_dir = ckpt_dir / "staging_shards"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_mgr = XQCheckpointManager(ckpt_dir=ckpt_dir, keep_all=keep_all_xq)
+
+    skip_list = [s.strip() for s in (skip_modules or []) if s.strip()]
+    int8_list = [s.strip() for s in (int8_modules or []) if s.strip()]
+
+    # 1. Load model on CPU so only 1 layer at a time moves to GPU
+    model_dir: Optional[Path] = None
+    if model_obj is not None:
+        model = model_obj
+        p_maybe = Path(model_arg)
+        if p_maybe.exists() and p_maybe.is_dir():
+            model_dir = p_maybe
+    else:
+        from transformers import AutoModel, AutoModelForCausalLM  # type: ignore
+
+        try:
+            from transformers import AutoModelForImageTextToText  # type: ignore
+        except ImportError:
+            AutoModelForImageTextToText = None  # type: ignore
+
+        p_local = Path(model_arg)
+        if p_local.exists() and p_local.is_dir():
+            model_dir = p_local
+        dt_arg: Any = "auto"
+        if torch_dtype == "bf16":
+            dt_arg = torch.bfloat16
+        elif torch_dtype == "fp16":
+            dt_arg = torch.float16
+        elif torch_dtype == "fp32":
+            dt_arg = torch.float32
+        _log(f"[LOAD] Loading {model_arg} onto CPU (torch_dtype={torch_dtype})...")
+        load_kw = dict(
+            torch_dtype=dt_arg,
+            low_cpu_mem_usage=True,
+            trust_remote_code=trust_remote_code,
+        )
+        if hf_token:
+            load_kw["token"] = hf_token
+        try:
+            model = AutoModelForCausalLM.from_pretrained(model_arg, **load_kw)
+        except ValueError:
+            if AutoModelForImageTextToText is not None:
+                try:
+                    model = AutoModelForImageTextToText.from_pretrained(model_arg, **load_kw)
+                except ValueError:
+                    model = AutoModel.from_pretrained(model_arg, **load_kw)
+            else:
+                model = AutoModel.from_pretrained(model_arg, **load_kw)
+        # Try to locate local snapshot dir for copying tokenizer/config files
+        if model_dir is None:
+            try:
+                from huggingface_hub import snapshot_download  # type: ignore
+
+                model_dir = Path(
+                    snapshot_download(
+                        repo_id=model_arg,
+                        allow_patterns=["*.json", "*.jinja", "tokenizer*", "vocab*", "merges*", "LICENSE", "USAGE_POLICY.md"],
+                        token=hf_token,
+                    )
+                )
+            except Exception:
+                model_dir = None
+
+    model.eval()
+    layers_prefix, layers = find_transformer_layers(model, layers_path=layers_path)
+    num_layers = len(layers)
+    _log(f"[MODEL] Discovered {num_layers} transformer layers at `{layers_prefix}` | device={dev}")
+
+    # 2. Build calibration tokens & fingerprint
+    m_cfg = getattr(model, "config", None)
+    t_cfg = getattr(m_cfg, "text_config", m_cfg) if m_cfg is not None else None
+    vocab_fb = getattr(t_cfg, "vocab_size", 1024) if t_cfg is not None else 1024
+    if calib_ids is not None:
+        c_ids = calib_ids.to(dtype=torch.long, device="cpu").contiguous()
+        calib_sha = hashlib.sha256(c_ids.numpy().tobytes()).hexdigest()
+    else:
+        c_ids, calib_sha = build_calibration_tokens(
+            str(model_dir or model_arg),
+            calib_data=calib_data,
+            n_seqs=n_seqs,
+            seq_len=seq_len,
+            vocab_size_fallback=vocab_fb,
+            trust_remote_code=trust_remote_code,
+        )
+    _log(f"[CALIB] Token matrix shape={tuple(c_ids.shape)} ({c_ids.numel():,} tokens, sha256={calib_sha[:12]}...)")
+
+    # 3. Resolve per-tensor allocation (S4X Standard A+ with int8_per_row preservation)
+    per_tensor_rates, alloc_meta, has_moe = _resolve_model_allocation(
+        model,
+        layers_prefix,
+        layers,
+        profile=prof.name,
+        dense_dtype=dense_dtype,
+        apply_rht=apply_rht,
+        skip_patterns=skip_list,
+        int8_patterns=int8_list,
+        target_size=target_size,
+        allocation_plan=allocation_plan,
+        alloc_strategy=alloc_strategy,
+        protect_boundary_layers=protect_boundary_layers,
+        embed_dtype=embed_dtype,
+    )
+    eff_dense_dtype = (
+        INT8_PER_ROW_RATE
+        if (has_moe and dense_dtype == "auto")
+        else (prof.name if dense_dtype in ("auto", "profile") else dense_dtype)
+    )
+    _log(
+        f"[ALLOC] moe={has_moe} | dense_dtype={eff_dense_dtype} | "
+        f"rates={alloc_meta.get('rate_counts') if alloc_meta else {}}"
+    )
+
+    cfg_fingerprint = compute_config_fingerprint(
+        {
+            "model": str(model_arg),
+            "layers_prefix": layers_prefix,
+            "num_layers": num_layers,
+            "calib_sha256": calib_sha,
+            "profile": prof.name,
+            "dense_dtype": eff_dense_dtype,
+            "embed_dtype": embed_dtype,
+            "vision_dtype": vision_dtype,
+            "apply_rht": bool(apply_rht),
+            "n_starts": int(n_starts),
+            "calibrate_unit": bool(calibrate_unit),
+            "ddfse_taps": int(ddfse_taps),
+            "dense_damp": float(dense_damp),
+            "expert_damp": float(expert_damp),
+            "per_tensor_rates": sorted(per_tensor_rates.items()),
+        }
+    )
+
+    # 4. Quantize input embeddings first (if embed_dtype == int8_per_row) so X_q reflects them
+    embed_export_tensors: Dict[str, Any] = {}
+    embed_meta: Dict[str, Dict[str, Any]] = {}
+    quantized_embed_param_names: set = set()
+    if embed_dtype == "int8_per_row":
+        for pname, param in model.named_parameters():
+            if not pname.startswith(f"{layers_prefix}.") and _is_embed_name(pname) and param.dim() == 2:
+                if _matches_any_pattern(pname, skip_list):
+                    continue
+                # Distinguish input embedding vs lm_head: both get quantized, input embedding updated in-place before Catcher
+                if "lm_head" not in pname and "embed_out" not in pname:
+                    pref = pname[:-7] if pname.endswith(".weight") else pname
+                    q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(param.data)
+                    embed_export_tensors[f"{pref}.weight_i8"] = q_i8
+                    embed_export_tensors[f"{pref}.scale_f32"] = sc_f32
+                    embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
+                    quantized_embed_param_names.add(pname)
+                    with torch.no_grad():
+                        param.data.copy_(deq.to(device=param.device, dtype=param.dtype))
+
+    # 5. Check for existing rolling X_q checkpoint to resume from
+    loaded = None
+    if resume and ckpt_mgr.exists():
+        loaded = ckpt_mgr.load_for_resume(
+            expected_fingerprint=cfg_fingerprint,
+            force=force_resume,
+            shards_dir=staging_dir,
+            verify_sha256=True,
+        )
+
+    if loaded is not None:
+        start_lid = int(loaded["next_layer_idx"])
+        xq_batches: List[Any] = list(loaded["xq_state"]["xq_batches"])
+        kw_batches: List[Dict[str, Any]] = list(loaded["xq_state"]["kw_batches"])
+        completed_layers: Dict[str, Any] = dict(loaded["completed_layers"])
+        layers_meta: "OrderedDict[str, Dict[str, Any]]" = OrderedDict(loaded["layers_meta"])
+        layer_reports: List[Dict[str, Any]] = list(loaded["layer_reports"])
+        if loaded.get("embed_meta"):
+            embed_meta.update(loaded["embed_meta"])
+        _log(
+            f"[RESUME] Verified rolling X_q checkpoint at L{start_lid:04d}/{num_layers:04d} "
+            f"({len(completed_layers)} completed layers SHA-256 verified) — jumping straight to L{start_lid}!"
+        )
+    else:
+        if not resume and ckpt_mgr.exists():
+            shutil.rmtree(ckpt_dir, ignore_errors=True)
+            staging_dir.mkdir(parents=True, exist_ok=True)
+        start_lid = 0
+        completed_layers = {}
+        layers_meta = OrderedDict()
+        layer_reports = []
+        t_cap0 = time.perf_counter()
+        xq_batches, kw_batches = _capture_layer0_xq(
+            model,
+            layers,
+            c_ids,
+            calib_batch_size=calib_batch_size,
+            device=dev,
+            xq_dtype=xq_torch_dtype,
+        )
+        t_cap = time.perf_counter() - t_cap0
+        ckpt_info = ckpt_mgr.save_layer_state(
+            model_id=str(model_arg),
+            num_layers=num_layers,
+            next_layer_idx=0,
+            config_fingerprint=cfg_fingerprint,
+            xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
+            completed_layers=completed_layers,
+            layers_meta=layers_meta,
+            embed_meta=embed_meta,
+            layer_reports=layer_reports,
+        )
+        _log(
+            f"[XQ L0000] Captured initial X_q ({len(xq_batches)} batches, {t_cap:.2f}s) -> "
+            f"saved {ckpt_info['xq_file']} ({ckpt_info['xq_bytes']/(1024**2):.1f} MiB)"
+        )
+
+    # 6. Layer-by-Layer Sequential X_q + Routed-H Quantization Loop
+    rht = TwoSidedRHT(device=dev)
+    gate_verified_profiles: set = set()
+    interrupted_early = False
+
+    for lid in range(start_lid, num_layers):
+        t_l0 = time.perf_counter()
+        lpref = f"{layers_prefix}.{lid}"
+        layer = layers[lid]
+        layer.to(dev)
+
+        lin_2d, exp_3d = _discover_quantizable_layer_targets(
+            layer, lpref, apply_rht=apply_rht, skip_patterns=skip_list
+        )
+        moe_blocks = _find_moe_block_modules(layer)
+
+        # ---- Pass 1: Streaming FP64 Rotated Hessian Accumulation on current X_q ----
+        h_acc: Dict[str, Any] = {}
+        n_tok: Dict[str, int] = {}
+        # Shared MoE input Hessian (raw unrotated FP64 [K, K]) for low-token expert blending
+        h_moe_shared: Dict[int, Any] = {}
+        n_moe_shared: Dict[int, int] = {}
+        # 3D packed expert per-expert raw Hessians (when 3D packed experts exist)
+        h_3d_exp: Dict[str, List[Optional[Any]]] = {}
+        n_3d_exp: Dict[str, List[int]] = {}
+        h_3d_shared: Dict[str, Any] = {}
+        n_3d_shared: Dict[str, int] = {}
+
+        handles = []
+
+        # Hook 2D linear modules that will be trellis-quantized (skip H for int8_per_row modules!)
+        for rel_name, full_name, mod in lin_2d:
+            target_rate = per_tensor_rates.get(full_name, prof.name)
+            if target_rate == INT8_PER_ROW_RATE:
+                continue
+            K = int(mod.weight.shape[1])
+            h_acc[full_name] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+            n_tok[full_name] = 0
+
+            def _make_lin_hook(fname: str, k_dim: int) -> Callable:
+                def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
+                    if not inp or inp[0] is None:
+                        return
+                    x = inp[0].detach().to(device=dev, dtype=torch.float32).reshape(-1, k_dim)
+                    if x.shape[0] == 0:
+                        return
+                    xr = _rht_in(x, rht) if apply_rht else x
+                    h_acc[fname].add_((xr.t() @ xr).to(torch.float64))
+                    n_tok[fname] += int(x.shape[0])
+                return _hook
+
+            handles.append(mod.register_forward_pre_hook(_make_lin_hook(full_name, K)))
+
+        # Hook MoE block input for shared fallback Hessian & 3D per-expert routed Hessians
+        for _moe_rel, moe_mod in moe_blocks:
+            gate_mod = getattr(moe_mod, "gate", None) or getattr(moe_mod, "router", None)
+            top_k_val = int(
+                getattr(moe_mod, "top_k", getattr(moe_mod, "num_experts_per_tok", 2))
+            )
+
+            def _make_moe_hook(gmod: Any, tk: int) -> Callable:
+                def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
+                    if not inp or inp[0] is None:
+                        return
+                    x = inp[0].detach().to(device=dev, dtype=torch.float32)
+                    K = int(x.shape[-1])
+                    xf = x.reshape(-1, K)
+                    if xf.shape[0] == 0:
+                        return
+                    if K not in h_moe_shared:
+                        h_moe_shared[K] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                        n_moe_shared[K] = 0
+                    h_moe_shared[K].add_((xf.t() @ xf).to(torch.float64))
+                    n_moe_shared[K] += int(xf.shape[0])
+
+                    # If 3D packed experts with input dim K share this MoE router, accumulate per-expert H_e
+                    if exp_3d and isinstance(gmod, nn.Linear) and int(gmod.weight.shape[1]) == K:
+                        E_gate = int(gmod.weight.shape[0])
+                        gw = gmod.weight.detach().to(device=dev, dtype=torch.float32)
+                        gb = gmod.bias.detach().to(device=dev, dtype=torch.float32) if gmod.bias is not None else None
+                        logits = F.linear(xf, gw, gb)
+                        k_eff = max(1, min(tk, E_gate))
+                        _, topk_idx = torch.topk(logits, k=k_eff, dim=-1)
+                        for _rp, fp, pmod, pn in exp_3d:
+                            p_shape = getattr(pmod, pn).shape
+                            if int(p_shape[0]) == E_gate and int(p_shape[2]) == K:
+                                for e_id in range(E_gate):
+                                    mask = (topk_idx == e_id).any(dim=-1)
+                                    cnt = int(mask.sum().item())
+                                    if cnt == 0:
+                                        continue
+                                    xe = xf[mask]
+                                    if h_3d_exp[fp][e_id] is None:
+                                        h_3d_exp[fp][e_id] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                                    h_3d_exp[fp][e_id].add_((xe.t() @ xe).to(torch.float64))
+                                    n_3d_exp[fp][e_id] += cnt
+                return _hook
+
+            handles.append(moe_mod.register_forward_pre_hook(_make_moe_hook(gate_mod, top_k_val)))
+
+        # Hook 3D packed expert parent modules if present (captures raw input for shared/routed H)
+        if exp_3d:
+            for rel_p, full_p, parent_mod, pname in exp_3d:
+                param = getattr(parent_mod, pname)
+                E, _N, K = int(param.shape[0]), int(param.shape[1]), int(param.shape[2])
+                h_3d_exp[full_p] = [None] * E
+                n_3d_exp[full_p] = [0] * E
+                h_3d_shared[full_p] = torch.zeros((K, K), device=dev, dtype=torch.float64)
+                n_3d_shared[full_p] = 0
+
+                def _make_3d_hook(fp: str, k_dim: int) -> Callable:
+                    def _hook(_mod: Any, inp: Tuple[Any, ...]) -> None:
+                        if not inp or inp[0] is None:
+                            return
+                        x = inp[0].detach().to(device=dev, dtype=torch.float32)
+                        if x.shape[-1] != k_dim:
+                            return
+                        xf = x.reshape(-1, k_dim)
+                        if xf.shape[0] == 0:
+                            return
+                        h_3d_shared[fp].add_((xf.t() @ xf).to(torch.float64))
+                        n_3d_shared[fp] += int(xf.shape[0])
+                    return _hook
+
+                handles.append(parent_mod.register_forward_pre_hook(_make_3d_hook(full_p, K)))
+
+        # Execute Pass 1 forward over all calibration micro-batches
+        with torch.no_grad():
+            for b_idx in range(len(xq_batches)):
+                hb = xq_batches[b_idx].to(device=dev, dtype=next(layer.parameters()).dtype)
+                kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                _ = layer(hb, **kwb)
+
+        for h in handles:
+            h.remove()
+
+        # ---- Quantize all eligible targets & dequantize in-place ----
+        layer_export: Dict[str, Any] = {}
+        handled_param_names: set = set()
+        layer_sqnrs: List[float] = []
+        layer_rel_hs: List[float] = []
+        n_lin_q = 0
+        n_int8_q = 0
+
+        # Pre-rotate shared MoE Hessians for 2D sparse expert shrinkage blending
+        h_moe_shared_rot: Dict[int, Any] = {}
+        for K_dim, H_raw in h_moe_shared.items():
+            if n_moe_shared.get(K_dim, 0) > 0:
+                H_n = H_raw / float(n_moe_shared[K_dim])
+                if apply_rht:
+                    h_moe_shared_rot[K_dim] = rotate_hessian_f64(H_n, rht, device=dev)
+                else:
+                    h_moe_shared_rot[K_dim] = 0.5 * (H_n + H_n.t())
+
+        for rel_name, full_name, mod in lin_2d:
+            target_rate = per_tensor_rates.get(full_name, prof.name)
+            shape = tuple(int(d) for d in mod.weight.shape)
+            handled_param_names.add(f"{rel_name}.weight")
+
+            if target_rate == INT8_PER_ROW_RATE:
+                q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(mod.weight.data)
+                layer_export[f"{full_name}.weight_i8"] = q_i8
+                layer_export[f"{full_name}.scale_f32"] = sc_f32
+                layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, INT8_PER_ROW_RATE)
+                with torch.no_grad():
+                    mod.weight.data.copy_(deq.to(device=dev, dtype=mod.weight.dtype))
+                # Compute SQNR for telemetry
+                wf = mod.weight.data.detach().to(torch.float32)
+                n_int8_q += 1
+                continue
+
+            layer_prof = get_profile(target_rate)
+            w_f32 = mod.weight.data.detach().to(device=dev, dtype=torch.float32)
+            nt_m = int(n_tok.get(full_name, 0))
+            role = classify_tensor_role(full_name)
+            use_damp = expert_damp if role == "routed_expert" else dense_damp
+            K_dim = int(shape[1])
+
+            H_rot_f32 = None
+            Hinv_u = None
+            dead = None
+            if nt_m > 0:
+                H_ex = h_acc[full_name] / float(nt_m)
+                if role == "routed_expert" and K_dim in h_moe_shared_rot:
+                    H_blended, _lam = blend_routed_expert_hessian(
+                        H_ex, h_moe_shared_rot[K_dim], routed_tokens=nt_m, min_tokens=4 * K_dim
+                    )
+                    H_rot_f32 = H_blended.to(torch.float32)
+                else:
+                    H_rot_f32 = H_ex.to(torch.float32)
+                Hinv_u, dead, _fb = _compute_damped_hinv_upper(
+                    H_rot_f32, damp_pct=use_damp, cholesky_precision=cholesky_precision
+                )
+            elif role == "routed_expert" and K_dim in h_moe_shared_rot:
+                H_rot_f32 = h_moe_shared_rot[K_dim].to(torch.float32)
+                Hinv_u, dead, _fb = _compute_damped_hinv_upper(
+                    H_rot_f32, damp_pct=use_damp, cholesky_precision=cholesky_precision
+                )
+
+            res = quantize_linear_weight(
+                w_f32,
+                profile=layer_prof,
+                rht=rht,
+                n_starts=n_starts,
+                apply_rht=apply_rht,
+                hinv_u=Hinv_u,
+                dead_cols=dead,
+                calibrate=calibrate_unit,
+                ddfse_taps=ddfse_taps,
+            )
+
+            if layer_prof.name not in gate_verified_profiles:
+                _run_pre_export_0bit_spot_check(res["q_data"], res["q_s8"], layer_prof.name)
+                gate_verified_profiles.add(layer_prof.name)
+
+            layer_export[f"{full_name}.q_data"] = res["q_data"].detach().cpu().contiguous()
+            layer_export[f"{full_name}.s_row_eff"] = res["s_row_eff"].detach().cpu().contiguous()
+            layers_meta[full_name] = build_layer_manifest_entry(full_name, shape, layer_prof)
+            layer_sqnrs.append(float(res["sqnr_db"]))
+            n_lin_q += 1
+
+            q_rot_dev = res["q_rot"].to(device=dev, dtype=torch.float32)
+            if H_rot_f32 is not None:
+                w_rot = rht.rotate_weight(w_f32) if apply_rht else w_f32
+                dW = w_rot - q_rot_dev
+                num = float(((dW @ H_rot_f32) * dW).sum().item())
+                den = float(((w_rot @ H_rot_f32) * w_rot).sum().item()) + 1e-12
+                layer_rel_hs.append(num / den)
+
+            # In-place dequantization so Pass 2 propagates real quantized X_q
+            w_deq = dequantize_rotated_weight(q_rot_dev, rht) if apply_rht else q_rot_dev
+            with torch.no_grad():
+                mod.weight.data.copy_(w_deq.to(device=dev, dtype=mod.weight.dtype))
+
+        # Quantize 3D packed MoE expert tensors [E, N, K]
+        for rel_p, full_p, parent_mod, pname in exp_3d:
+            param = getattr(parent_mod, pname)
+            shape = tuple(int(d) for d in param.shape)
+            E, N, K = shape
+            target_rate = per_tensor_rates.get(full_p, prof.name)
+            handled_param_names.add(rel_p)
+
+            if target_rate == INT8_PER_ROW_RATE:
+                w2d = param.data.detach().reshape(E * N, K)
+                q_i8, sc_f32, deq = quantize_per_row_symmetric_int8(w2d)
+                layer_export[f"{full_p}.weight_i8"] = q_i8.view(E, N, K)
+                layer_export[f"{full_p}.scale_f32"] = sc_f32.view(E, N)
+                layers_meta[full_p] = build_layer_manifest_entry(full_p, shape, INT8_PER_ROW_RATE)
+                with torch.no_grad():
+                    param.data.copy_(deq.view(E, N, K).to(device=dev, dtype=param.dtype))
+                n_int8_q += 1
+                continue
+
+            layer_prof = get_profile(target_rate)
+            # Build per-expert Hessians blended with shared fallback Hessian
+            if n_3d_shared.get(full_p, 0) > 0:
+                H_sh = h_3d_shared[full_p] / float(n_3d_shared[full_p])
+            elif K in h_moe_shared and n_moe_shared.get(K, 0) > 0:
+                H_sh = h_moe_shared[K] / float(n_moe_shared[K])
+            else:
+                H_sh = torch.eye(K, device=dev, dtype=torch.float64)
+
+            H_list = []
+            for e in range(E):
+                he_raw = h_3d_exp[full_p][e]
+                ne = n_3d_exp[full_p][e]
+                he = (he_raw / float(ne)) if (he_raw is not None and ne > 0) else None
+                H_b, _ = blend_routed_expert_hessian(he, H_sh, routed_tokens=ne, min_tokens=4 * K)
+                H_list.append(H_b)
+
+            res3 = quantize_routed_experts_ldlq(
+                param.data.detach().to(device=dev, dtype=torch.float32),
+                H_list,
+                rht=rht,
+                profile=layer_prof,
+                damp=expert_damp,
+                fallback_damp=fallback_damp,
+                n_starts=n_starts,
+                chunk_experts=chunk_experts,
+            )
+            if layer_prof.name not in gate_verified_profiles:
+                _run_pre_export_0bit_spot_check(res3["q_data"], res3["q_s8"], layer_prof.name)
+                gate_verified_profiles.add(layer_prof.name)
+
+            layer_export[f"{full_p}.q_data"] = res3["q_data"].detach().cpu().contiguous()
+            layer_export[f"{full_p}.s_row_eff"] = res3["s_row_eff"].detach().cpu().contiguous()
+            layers_meta[full_p] = build_layer_manifest_entry(full_p, shape, layer_prof)
+            layer_sqnrs.append(float(res3["sqnr_db"]))
+            n_lin_q += 1
+
+            w_deq_3d = _dequant_3d_rotated(res3["q_s8"], res3["s_row_eff"], rht, device=dev)
+            with torch.no_grad():
+                param.data.copy_(w_deq_3d.to(device=dev, dtype=param.dtype))
+
+        # Preserve all remaining layer parameters & persistent buffers verbatim (norms, biases, routers)
+        for rel_p, param in layer.named_parameters():
+            if rel_p in handled_param_names:
+                continue
+            layer_export[f"{lpref}.{rel_p}"] = param.detach().cpu().clone()
+        for rel_b, buf in layer.named_buffers():
+            if buf is None:
+                continue
+            # Skip non-persistent buffers (e.g., rotary inv_freq/cos/sin caches)
+            parts = rel_b.rsplit(".", 1)
+            owner = layer.get_submodule(parts[0]) if len(parts) == 2 else layer
+            bname = parts[-1]
+            if bname in getattr(owner, "_non_persistent_buffers_set", ()):
+                continue
+            layer_export[f"{lpref}.{rel_b}"] = buf.detach().cpu().clone()
+
+        # Release Hessians before Pass 2 to minimize peak VRAM
+        del h_acc, h_moe_shared, h_moe_shared_rot, h_3d_exp, h_3d_shared
+        _release_mem(dev)
+
+        # ---- Pass 2: True Sequential X_q Propagation through quantized layer ----
+        t_p2 = time.perf_counter()
+        with torch.no_grad():
+            for b_idx in range(len(xq_batches)):
+                hb = xq_batches[b_idx].to(device=dev, dtype=next(layer.parameters()).dtype)
+                kwb = _move_to_device(_filter_layer_kwargs(layer, kw_batches[b_idx]), dev)
+                out_h = _extract_hidden(layer(hb, **kwb))
+                xq_batches[b_idx] = out_h.detach().to(device="cpu", dtype=xq_torch_dtype).contiguous()
+        t_pass2 = time.perf_counter() - t_p2
+
+        # Move layer back to CPU immediately
+        layer.to("cpu")
+        _release_mem(dev)
+
+        # ---- Write per-layer 256 B-aligned staging shard + commit rolling X_q checkpoint ----
+        shard_fname = f"layer_{lid:04d}.safetensors"
+        shard_path = staging_dir / shard_fname
+        sh_info = write_aligned_safetensors(
+            layer_export,
+            shard_path,
+            metadata={"format": "s4x-rpq-v1.1", "layer": str(lid)},
+            align_bytes=256,
+        )
+        sh_sha = sha256_file(shard_path)
+        del layer_export
+
+        t_layer = time.perf_counter() - t_l0
+        mean_sqnr = (sum(layer_sqnrs) / len(layer_sqnrs)) if layer_sqnrs else 0.0
+        mean_rel_h = (sum(layer_rel_hs) / len(layer_rel_hs)) if layer_rel_hs else 0.0
+        rep = {
+            "layer": lid,
+            "shard_file": shard_fname,
+            "sha256": sh_sha,
+            "bytes": int(sh_info["size_bytes"]),
+            "n_trellis": n_lin_q,
+            "n_int8_per_row": n_int8_q,
+            "mean_sqnr_db": round(mean_sqnr, 3),
+            "mean_rel_h_err": round(mean_rel_h, 6),
+            "elapsed_sec": round(t_layer, 2),
+            "pass2_sec": round(t_pass2, 2),
+        }
+        completed_layers[str(lid)] = rep
+        layer_reports.append(rep)
+
+        ckpt_info = ckpt_mgr.save_layer_state(
+            model_id=str(model_arg),
+            num_layers=num_layers,
+            next_layer_idx=lid + 1,
+            config_fingerprint=cfg_fingerprint,
+            xq_state={"xq_batches": xq_batches, "kw_batches": kw_batches},
+            completed_layers=completed_layers,
+            layers_meta=layers_meta,
+            embed_meta=embed_meta,
+            layer_reports=layer_reports,
+        )
+        _log(
+            f"  [L{lid:02d}/{num_layers-1:02d}] trellis={n_lin_q} int8={n_int8_q} | "
+            f"SQNR={mean_sqnr:.2f} dB rel_H={mean_rel_h:.5f} | "
+            f"{t_layer:.1f}s (ckpt {ckpt_info['elapsed_sec']:.1f}s, {ckpt_info['xq_bytes']/(1024**2):.1f} MiB)"
+        )
+
+        if stop_after_layer is not None and lid >= int(stop_after_layer):
+            interrupted_early = True
+            _log(
+                f"[STOP] Stopped after layer {lid} as requested (--stop-after-layer={stop_after_layer}). "
+                f"Rolling X_q checkpoint saved at {ckpt_dir} (next_layer={lid + 1})."
+            )
+            break
+
+    if interrupted_early:
+        return {
+            "status": "paused",
+            "output_dir": str(out_path),
+            "ckpt_dir": str(ckpt_dir),
+            "completed_layers": len(completed_layers),
+            "num_layers": num_layers,
+            "next_layer_idx": len(completed_layers),
+            "elapsed_sec": round(time.perf_counter() - t_start, 3),
+        }
+
+    # 7. Finalize: merge non-layer tensors + staging shards into final 256 B-aligned checkpoint
+    final_tensors: Dict[str, Any] = dict(embed_export_tensors)
+    seen_data_ptrs: Dict[int, str] = {}
+
+    for pname, param in model.named_parameters():
+        if pname.startswith(f"{layers_prefix}."):
+            continue
+        if pname in quantized_embed_param_names:
+            seen_data_ptrs[param.data_ptr()] = pname
+            continue
+        # Handle tied lm_head <-> embed_tokens cleanly
+        if param.data_ptr() in seen_data_ptrs and _is_embed_name(pname):
+            continue
+        if _is_embed_name(pname) and embed_dtype == "int8_per_row" and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+            pref = pname[:-7] if pname.endswith(".weight") else pname
+            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
+            final_tensors[f"{pref}.weight_i8"] = q_i8
+            final_tensors[f"{pref}.scale_f32"] = sc_f32
+            embed_meta[pref] = {"dtype": "int8_per_row", "shape": [int(param.shape[0]), int(param.shape[1])]}
+        elif vision_dtype == INT8_PER_ROW_RATE and _is_vision_linear_name(pname) and param.dim() == 2 and not _matches_any_pattern(pname, skip_list):
+            pref = pname[:-7]
+            q_i8, sc_f32, _ = quantize_per_row_symmetric_int8(param.data)
+            final_tensors[f"{pref}.weight_i8"] = q_i8
+            final_tensors[f"{pref}.scale_f32"] = sc_f32
+            layers_meta[pref] = build_layer_manifest_entry(pref, tuple(int(d) for d in param.shape), INT8_PER_ROW_RATE)
+        else:
+            final_tensors[pname] = param.detach().cpu().clone()
+        seen_data_ptrs[param.data_ptr()] = pname
+
+    for bname, buf in model.named_buffers():
+        if bname.startswith(f"{layers_prefix}.") or buf is None:
+            continue
+        parts = bname.rsplit(".", 1)
+        owner = model.get_submodule(parts[0]) if len(parts) == 2 else model
+        leaf = parts[-1]
+        if leaf in getattr(owner, "_non_persistent_buffers_set", ()):
+            continue
+        final_tensors[bname] = buf.detach().cpu().clone()
+
+    # Stream-merge staging shards + non-layer tensors into <= max_shard_gb 256 B-aligned output shards
+    # so peak RAM during export stays bounded to ~1 output shard even for 70B+ models.
+    max_shard_bytes = int(max_shard_gb * (1024 ** 3))
+    shard_meta = {
+        "format": "s4x-rpq-v1.1",
+        "profile": prof.name,
+        "mode": "sequential_xq",
+        "dense_dtype": eff_dense_dtype,
+        "alignment_bytes": "256",
+    }
+
+    def _tensor_nbytes(t: Any) -> int:
+        if isinstance(t, RawTensor):
+            return t.nbytes
+        return int(t.numel() * t.element_size())
+
+    # Plan groups (non-layer + each layer shard) and flush incrementally when cur_bytes > max_shard_bytes
+    pending_shards_tmp: List[Tuple[Path, List[str], int]] = []
+    cur_buf: Dict[str, Any] = {}
+    cur_bytes = 0
+    total_bytes = 0
+
+    def _flush_cur_buf() -> None:
+        nonlocal cur_buf, cur_bytes
+        if not cur_buf:
+            return
+        tmp_idx = len(pending_shards_tmp) + 1
+        tmp_p = out_path / f".tmp_shard_{tmp_idx:05d}.safetensors"
+        keys = list(cur_buf.keys())
+        b_sum = cur_bytes
+        write_aligned_safetensors(cur_buf, tmp_p, metadata=shard_meta, align_bytes=256)
+        pending_shards_tmp.append((tmp_p, keys, b_sum))
+        cur_buf = {}
+        cur_bytes = 0
+        _release_mem(dev)
+
+    def _add_tensor_streaming(k: str, t: Any) -> None:
+        nonlocal cur_bytes, total_bytes
+        nb = _tensor_nbytes(t)
+        if cur_buf and (cur_bytes + nb) > max_shard_bytes:
+            _flush_cur_buf()
+        cur_buf[k] = t
+        cur_bytes += nb
+        total_bytes += nb
+
+    for k, t in sorted(final_tensors.items()):
+        _add_tensor_streaming(k, t)
+    del final_tensors
+
+    for lid in range(num_layers):
+        rec = completed_layers[str(lid)]
+        sp = staging_dir / str(rec["shard_file"])
+        if safe_open is not None:
+            with safe_open(str(sp), framework="pt", device="cpu") as sf:
+                for k in sorted(sf.keys()):
+                    if k.startswith("__s4x_align_pad_"):
+                        continue
+                    _add_tensor_streaming(k, sf.get_tensor(k).clone())
+        else:
+            ts, _ = read_safetensors_file(sp, include_pads=False)
+            for k in sorted(ts.keys()):
+                _add_tensor_streaming(k, ts[k])
+    _flush_cur_buf()
+
+    shard_infos: List[Dict[str, Any]] = []
+    weight_map: Dict[str, str] = {}
+    n_out_shards = len(pending_shards_tmp)
+    if n_out_shards <= 1:
+        dst_p = out_path / "model.safetensors"
+        if n_out_shards == 1:
+            tmp_p, keys, _ = pending_shards_tmp[0]
+            tmp_p.replace(dst_p)
+            shard_infos.append(verify_aligned_safetensors(dst_p, align_bytes=256))
+            for k in keys:
+                weight_map[k] = dst_p.name
+        else:
+            shard_infos.append(write_aligned_safetensors({}, dst_p, metadata=shard_meta, align_bytes=256))
+    else:
+        for idx, (tmp_p, keys, _) in enumerate(pending_shards_tmp, 1):
+            fname = f"model-{idx:05d}-of-{n_out_shards:05d}.safetensors"
+            dst_p = out_path / fname
+            tmp_p.replace(dst_p)
+            shard_infos.append(verify_aligned_safetensors(dst_p, align_bytes=256))
+            for k in keys:
+                weight_map[k] = fname
+        idx_json = {"metadata": {"total_size": total_bytes}, "weight_map": weight_map}
+        (out_path / "model.safetensors.index.json").write_text(
+            json.dumps(idx_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    _release_mem(dev)
+
+    extra_manifest: Dict[str, Any] = {
+        "quantization_mode": "sequential_xq",
+        "calibration": {
+            "n_seqs": int(c_ids.shape[0]),
+            "seq_len": int(c_ids.shape[1]),
+            "total_tokens": int(c_ids.numel()),
+            "sha256": calib_sha,
+            "dense_damp": float(dense_damp),
+            "expert_damp": float(expert_damp),
+        },
+    }
+    if embed_meta:
+        extra_manifest["embeddings"] = embed_meta
+    if alloc_meta:
+        extra_manifest["allocation"] = alloc_meta
+
+    manifest = build_manifest(
+        layers=layers_meta,
+        profile=prof,
+        source_model=str(model_arg),
+        act_mode=act_mode,
+        embed_dtype=embed_dtype,
+        dense_dtype=eff_dense_dtype,
+        alignment_bytes=256,
+        extra=extra_manifest,
+    )
+    write_manifest(manifest, out_path / "s4x_manifest.json")
+
+    if model_dir is not None and model_dir.is_dir():
+        for fname in AUX_CONFIG_FILES:
+            src_f = model_dir / fname
+            if src_f.exists():
+                shutil.copy2(src_f, out_path / fname)
+        src_cfg = model_dir / "config.json"
+    else:
+        src_cfg = out_path / "config.json"
+        if hasattr(model, "config") and hasattr(model.config, "to_dict"):
+            src_cfg.write_text(json.dumps(model.config.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+    update_config_json(
+        src_config_path=src_cfg,
+        dst_config_path=out_path / "config.json",
+        profile=prof,
+        act_mode=act_mode,
+        embed_dtype=embed_dtype,
+        dense_dtype=eff_dense_dtype,
+        manifest_file="s4x_manifest.json",
+    )
+
+    # Clean up staging shards and rolling X_q checkpoint (unless --keep-xq)
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    xq_removed = ckpt_mgr.cleanup(keep_xq=keep_xq)
+    if not xq_removed and keep_xq:
+        _log(f"[XQ CKPT] Kept final rolling X_q checkpoint at {ckpt_dir} (--keep-xq)")
+
+    elapsed = time.perf_counter() - t_start
+    all_sqnrs = [r["mean_sqnr_db"] for r in layer_reports if r.get("n_trellis", 0) > 0]
+    mean_sqnr_all = (sum(all_sqnrs) / len(all_sqnrs)) if all_sqnrs else 0.0
+    summary = {
+        "status": "completed",
+        "mode": "sequential_xq",
+        "model": str(model_arg),
+        "output_dir": str(out_path),
+        "profile": prof.name,
+        "dense_dtype": eff_dense_dtype,
+        "embed_dtype": embed_dtype,
+        "device": str(dev),
+        "num_layers": num_layers,
+        "n_shards": len(shard_infos),
+        "total_weight_bytes": int(total_bytes),
+        "mean_sqnr_db": round(mean_sqnr_all, 3),
+        "pre_export_0bit_verified": sorted(gate_verified_profiles),
+        "xq_checkpoint_kept": bool(keep_xq),
+        "elapsed_sec": round(elapsed, 3),
+        "layers": layer_reports,
+    }
+    (out_path / "s4x_quant_summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    if push_to_hub:
+        from huggingface_hub import HfApi  # type: ignore
+
+        api = HfApi(token=hf_token)
+        api.create_repo(repo_id=push_to_hub, repo_type="model", private=private_hub, exist_ok=True)
+        api.upload_folder(
+            folder_path=str(out_path),
+            repo_id=push_to_hub,
+            repo_type="model",
+            ignore_patterns=[f"{DEFAULT_CKPT_SUBDIR}/*", f"{DEFAULT_CKPT_SUBDIR}/**"],
+            commit_message=f"Upload S4X-RPQ v1.1 ({prof.name}, sequential_xq)",
+        )
+        summary["pushed_to_hub"] = push_to_hub
+        _log(f"[HUB] Uploaded quantized checkpoint to https://huggingface.co/{push_to_hub}")
+
+    _log(
+        f"[DONE] Sequential X_q quantized {num_layers} layers -> {out_path} "
+        f"({total_bytes/(1024**3):.3f} GiB, {len(shard_infos)} shard(s), "
+        f"mean SQNR={mean_sqnr_all:.2f} dB, elapsed={elapsed:.1f}s)"
+    )
+    return summary
